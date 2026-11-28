@@ -5,7 +5,7 @@ const { sendError } = require('../utils/http')
 const { supabase } = require('../config')
 const { generaHtmlPreventivo } = require('../utils/preventivoHtml')
 const { completaEmissionePdf } = require('../utils/preventivoEmissione')
-const { caricaRataAbbonamento, creaSessionePagamento, getStripeClient, scadiSessionePagamento } = require('../utils/stripePayments')
+const { caricaRataAbbonamento, caricaStripeProfiloArtigiano, creaSessionePagamento, getStripeClient, scadiSessionePagamento } = require('../utils/stripePayments')
 const { trackEvento } = require('../utils/analytics')
 const {
   SIGNED_URL_EXPIRY_ARTIGIANO_SEC,
@@ -156,9 +156,19 @@ router.post('/api/crea-link-pagamento', express.json(), async (req, res) => {
       return res.status(400).json({ error: 'Importo troppo basso (minimo €0,50)' })
     }
 
-    // Invalida eventuale sessione precedente ancora aperta (anti link stale / doppio link)
     if (preventivo.stripe_session_id) {
-      await scadiSessionePagamento(preventivo.stripe_session_id, user.id)
+      const profilo = await caricaStripeProfiloArtigiano(user.id)
+      const existingSession = await stripe.checkout.sessions.retrieve(
+        preventivo.stripe_session_id,
+        profilo?.stripe_account_id ? { stripeAccount: profilo.stripe_account_id } : undefined,
+      )
+      if (existingSession.status === 'open' && existingSession.url) {
+        return res.json({ payment_url: existingSession.url, stripe_session_id: existingSession.id, replay: true })
+      }
+      return res.status(409).json({
+        error: 'Il link di pagamento non è più attivo. Crea una nuova versione del preventivo per generarne uno nuovo.',
+        code: 'PAYMENT_SESSION_NOT_REUSABLE',
+      })
     }
 
     const session = await creaSessionePagamento({
@@ -169,15 +179,16 @@ router.post('/api/crea-link-pagamento', express.json(), async (req, res) => {
         preventivo_id: preventivo.id,
         tipo: 'preventivo',
         importo_atteso: String(amount),
-      }
+      },
+      idempotencyKey: `previcloud-payment-${user.id}-${preventivo.id}`,
     })
 
-    // Salva stripe_session_id sul preventivo subito
-    await supabase
+    const { error: persistError } = await supabase
       .from('preventivi')
       .update({ stripe_session_id: session.id })
       .eq('id', preventivo.id)
       .eq('user_id', user.id)
+    if (persistError) throw persistError
 
     trackEvento({ userId: user.id, evento: 'stripe_link_creato', schermata: 'preventivo-pdf', dati: { importo: preventivo.importo_totale } })
     res.json({ payment_url: session.url, stripe_session_id: session.id })

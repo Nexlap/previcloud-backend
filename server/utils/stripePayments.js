@@ -18,7 +18,7 @@ async function caricaStripeProfiloArtigiano(userId) {
   return data
 }
 
-async function creaSessionePagamento({ amount, descrizione, metadata }) {
+async function creaSessionePagamento({ amount, descrizione, metadata, idempotencyKey, stripeClient = stripe }) {
   const userId = metadata?.user_id
   if (!userId) {
     const err = new Error('user_id mancante nei metadata del pagamento')
@@ -38,7 +38,13 @@ async function creaSessionePagamento({ amount, descrizione, metadata }) {
     throw err
   }
 
-  const session = await stripe.checkout.sessions.create({
+  if (!stripeClient) {
+    const err = new Error('Stripe non configurato')
+    err.statusCode = 503
+    throw err
+  }
+
+  const session = await stripeClient.checkout.sessions.create({
     mode: 'payment',
     payment_method_types: ['card'],
     line_items: [{
@@ -54,6 +60,7 @@ async function creaSessionePagamento({ amount, descrizione, metadata }) {
     metadata
   }, {
     stripeAccount: profilo.stripe_account_id,
+    ...(idempotencyKey ? { idempotencyKey } : {}),
   })
   return session
 }

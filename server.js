@@ -72,6 +72,7 @@ if (isLocalTestEnvironment() && process.env.PC_ENABLE_LOCAL_SAAS === 'true') {
     '/api/genera-pdf', '/api/v2/genera-pdf-file', '/api/preventivi/bozza',
     '/api/salva-preventivo', '/api/crea-cliente-da-chat', '/api/upload-logo',
     '/api/crea-link-pagamento', '/api/crea-link-pagamento-rata',
+    '/api/stripe/connetti-account', '/api/stripe/onboarding-link',
     '/api/preventivi/:id/invia-firma', '/api/preventivi/:id/revoca-firma',
     '/api/preventivi/:id/firma-manuale', '/api/preventivi/:id/annulla-firma',
   ], guard('write'))
