@@ -1,6 +1,8 @@
 const fs = require('fs')
+const { assertExternalServiceAllowed } = require('./localTestSafety')
 
 async function trascriviAudioBase64(audioBase64) {
+  assertExternalServiceAllowed('ai')
   const buffer = Buffer.from(audioBase64, 'base64')
   const tempPath = `/tmp/audio_${Date.now()}.m4a`
   fs.writeFileSync(tempPath, buffer)

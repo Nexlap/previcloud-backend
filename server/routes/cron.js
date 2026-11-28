@@ -2,6 +2,7 @@ const express = require('express')
 const router = express.Router()
 const { supabase } = require('../config')
 const { creaNotifica, urlFirma } = require('../utils/firmaData')
+const { isLocalTestEnvironment } = require('../utils/localTestSafety')
 
 const GIORNI_SCADENZA_RATE_DEFAULT = 3
 const ORE_DEDUP = 24
@@ -276,6 +277,9 @@ async function controllaRateInScadenza(dedupSince) {
 }
 
 router.post('/api/cron/controlli-giornalieri', async (req, res) => {
+  if (isLocalTestEnvironment()) {
+    return res.status(403).json({ error: 'Cron disabilitato in local-test.' })
+  }
   if (!verificaCronSecret(req, res)) return
 
   try {

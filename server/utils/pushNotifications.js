@@ -1,4 +1,5 @@
 const { createClient } = require('@supabase/supabase-js')
+const { assertExternalServiceAllowed } = require('./localTestSafety')
 
 const supabaseAdmin = createClient(
   process.env.SUPABASE_URL,
@@ -43,6 +44,7 @@ async function registraPushTokenPerUtente(userId, token) {
  */
 async function mandaPushNotifica(userId, titolo, corpo, dati = {}) {
   try {
+    assertExternalServiceAllowed('push')
     const { data: profilo, error } = await supabaseAdmin
       .from('profiles')
       .select('expo_push_token')

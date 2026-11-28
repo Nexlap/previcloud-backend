@@ -1,10 +1,14 @@
 const { Resend } = require('resend')
+const { assertExternalServiceAllowed, isLocalTestEnvironment } = require('./localTestSafety')
 
-const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null
+const resend = process.env.RESEND_API_KEY && !isLocalTestEnvironment()
+  ? new Resend(process.env.RESEND_API_KEY)
+  : null
 
 const FROM = 'PreviCloud <noreply@previcloud.it>'
 
 async function inviaEmailPagamentoRicevuto({ emailArtigiano, nomeArtigiano, importo, numeroPreventivo }) {
+  assertExternalServiceAllowed('email')
   if (!resend) return
   try {
     await resend.emails.send({
@@ -28,6 +32,7 @@ async function inviaEmailPagamentoRicevuto({ emailArtigiano, nomeArtigiano, impo
 }
 
 async function inviaEmailPagamentoClienteOk({ emailCliente, nomeCliente, importo, nomeArtigiano, numeroPreventivo }) {
+  assertExternalServiceAllowed('email')
   if (!resend) return
   try {
     await resend.emails.send({
@@ -51,6 +56,7 @@ async function inviaEmailPagamentoClienteOk({ emailCliente, nomeCliente, importo
 }
 
 async function inviaEmailOtpFirma({ emailCliente, nomeCliente, nomeArtigiano, codice }) {
+  assertExternalServiceAllowed('email')
   if (!resend) {
     console.warn('[email] inviaEmailOtpFirma: RESEND_API_KEY assente, email non inviata')
     return
@@ -78,6 +84,7 @@ async function inviaEmailOtpFirma({ emailCliente, nomeCliente, nomeArtigiano, co
 }
 
 async function inviaEmailNuovaSegnalazione({ titolo, descrizione, tipo, schermata, piattaforma, nomeAzienda, emailUtente }) {
+  assertExternalServiceAllowed('email')
   if (!resend) return
   const to = process.env.ADMIN_EMAIL || 'info@previcloud.it'
   try {

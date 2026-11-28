@@ -117,7 +117,7 @@ function beforeBreadcrumb(breadcrumb) {
   return breadcrumb
 }
 
-if (process.env.SENTRY_DSN) {
+if (process.env.PC_ENVIRONMENT !== 'local-test' && process.env.SENTRY_DSN) {
   Sentry.init({
     dsn: process.env.SENTRY_DSN,
     environment: process.env.NODE_ENV || process.env.RAILWAY_ENVIRONMENT || 'development',
