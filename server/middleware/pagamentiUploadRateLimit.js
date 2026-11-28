@@ -24,13 +24,6 @@ const connettiAccountLimite = creaLimitePerUtente({
   logTag: 'stripe-connetti-rate-limit',
 })
 
-const salvaPdfLimite = creaLimitePerUtente({
-  windowMs: ORA_MS,
-  maxRequests: 20,
-  messaggioErrore: 'Hai raggiunto il limite di upload PDF orari. Riprova più tardi.',
-  logTag: 'salva-pdf-rate-limit',
-})
-
 const uploadLogoLimite = creaLimitePerUtente({
   windowMs: ORA_MS,
   maxRequests: 10,
@@ -57,10 +50,6 @@ function applicaLimiteConnettiAccount(userId, endpoint, res) {
   return connettiAccountLimite.applicaLimite(userId, endpoint, res)
 }
 
-function applicaLimiteSalvaPdf(userId, endpoint, res) {
-  return salvaPdfLimite.applicaLimite(userId, endpoint, res)
-}
-
 function applicaLimiteUploadLogo(userId, endpoint, res) {
   return uploadLogoLimite.applicaLimite(userId, endpoint, res)
 }
@@ -73,7 +62,6 @@ module.exports = {
   applicaLimiteLinkPagamento,
   applicaLimiteLinkPagamentoRata,
   applicaLimiteConnettiAccount,
-  applicaLimiteSalvaPdf,
   applicaLimiteUploadLogo,
   applicaLimiteRegistraPushToken,
 }

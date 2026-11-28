@@ -1,5 +1,6 @@
 const puppeteer = require('puppeteer')
 const PQueue = require('p-queue').default
+const { isLocalTestEnvironment } = require('./localTestSafety')
 
 const PDF_QUEUE_CONCURRENCY = 3
 const BROWSER_LAUNCH_ARGS = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
@@ -56,6 +57,16 @@ async function getBrowser() {
 async function renderPdfPage(browser, html) {
   const page = await browser.newPage()
   try {
+    if (isLocalTestEnvironment()) {
+      await page.setRequestInterception(true)
+      page.on('request', (request) => {
+        const protocol = (() => {
+          try { return new URL(request.url()).protocol } catch { return 'https:' }
+        })()
+        if (protocol === 'data:' || protocol === 'blob:' || protocol === 'about:') void request.continue()
+        else void request.abort('blockedbyclient')
+      })
+    }
     await page.setViewport({ width: 800, height: 1123 })
     await page.setContent(html, { waitUntil: 'networkidle0' })
     await page.waitForFunction('window.__preventivoPaginationReady === true', { timeout: 8000 }).catch(() => {})

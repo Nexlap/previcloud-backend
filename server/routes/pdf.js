@@ -4,8 +4,7 @@ const verificaUtente = require('../middleware/auth')
 const { sendError } = require('../utils/http')
 const { supabase } = require('../config')
 const { generaHtmlPreventivo } = require('../utils/preventivoHtml')
-const { salvaPdfSuStorage } = require('../utils/pdfStorage')
-const { generaPdfBufferDaHtml } = require('../utils/pdfRenderer')
+const { completaEmissionePdf } = require('../utils/preventivoEmissione')
 const { caricaRataAbbonamento, creaSessionePagamento, getStripeClient, scadiSessionePagamento } = require('../utils/stripePayments')
 const { trackEvento } = require('../utils/analytics')
 const {
@@ -14,14 +13,11 @@ const {
 } = require('../utils/pdfSignedUrls')
 const {
   creaPreventivoBozza,
-  caricaBozzaFinalizzabile,
-  finalizzaPreventivoBozza,
 } = require('../utils/preventivoBozza')
 const { generaPdfFileRateLimit, generaPdfRateLimit } = require('../middleware/pdfRateLimit')
 const {
   applicaLimiteLinkPagamento,
   applicaLimiteLinkPagamentoRata,
-  applicaLimiteSalvaPdf,
 } = require('../middleware/pagamentiUploadRateLimit')
 
 const stripe = getStripeClient()
@@ -34,27 +30,13 @@ async function authForGeneraPdfFile(req, res, next) {
 }
 
 function sendRouteError(res, err) {
-  if (err?.status && err.status >= 400 && err.status < 500) {
-    return res.status(err.status).json({ error: err.message })
+  if (err?.status && err.status >= 400 && err.status < 600) {
+    const message = err.status >= 500
+      ? 'Impossibile completare l’operazione. Riprova mantenendo la stessa bozza.'
+      : err.message
+    return res.status(err.status).json({ error: message, ...(err.code ? { code: err.code } : {}) })
   }
   return sendError(res, err)
-}
-
-function logUploadPdfFallito(err) {
-  const message = err?.message || String(err)
-  console.error('[genera-pdf-file] upload Storage fallito:', message)
-  if (process.env.SENTRY_DSN) {
-    try {
-      const Sentry = require('@sentry/node')
-      if (err instanceof Error) {
-        Sentry.captureException(err)
-      } else {
-        Sentry.captureMessage(`genera-pdf-file upload fallito: ${message}`)
-      }
-    } catch {
-      // Sentry non disponibile
-    }
-  }
 }
 
 function dataScadenzaRata(anno, mese, giornoScadenza) {
@@ -77,62 +59,12 @@ router.post('/api/genera-pdf', express.json(), authForGeneraPdfFile, generaPdfRa
   }
 })
 
-router.post('/api/genera-pdf-file', express.json(), authForGeneraPdfFile, generaPdfFileRateLimit, async (req, res) => {
+router.post('/api/v2/genera-pdf-file', express.json(), authForGeneraPdfFile, generaPdfFileRateLimit, async (req, res) => {
   const user = req.pdfUser
   try {
-    const { preventivo_id: preventivoIdBozza, pdf_url: pdfUrlBody } = req.body
-    let bozza = null
-    if (preventivoIdBozza) {
-      bozza = await caricaBozzaFinalizzabile(user.id, preventivoIdBozza)
-      if (!bozza) {
-        return res.status(404).json({ error: 'Bozza non trovata o già finalizzata' })
-      }
-    }
-
-    const { html, versione, numeroPreventivo } = await generaHtmlPreventivo(req, user, { assegnaNumero: true })
-    const pdfBuffer = await generaPdfBufferDaHtml(html)
-    const pdfBase64 = Buffer.from(pdfBuffer).toString('base64')
-    trackEvento({ userId: user.id, evento: 'pdf_generato', schermata: 'preventivo-pdf', dati: { template: req.body.template, versione } })
-
-    let pdfUrl = null
-    let storagePath = null
-    try {
-      const upload = await salvaPdfSuStorage(user.id, pdfBase64)
-      if (upload.error) {
-        logUploadPdfFallito(upload.error)
-      } else {
-        pdfUrl = upload.pdfUrl
-        storagePath = upload.storagePath
-      }
-    } catch (uploadErr) {
-      logUploadPdfFallito(uploadErr)
-    }
-
-    const pdfRefPerDb = storagePath || pdfUrl || pdfUrlBody || null
-
-    if (bozza) {
-      await finalizzaPreventivoBozza(user.id, bozza.id, {
-        numeroPreventivo,
-        testo: req.body.testo,
-        versione,
-        pdf_url: pdfRefPerDb,
-      })
-    }
-
-    const payload = {
-      pdf_base64: pdfBase64,
-      versione,
-      numeroPreventivo,
-      numeroProvvisorio: false,
-      html,
-    }
-    if (pdfUrl) {
-      payload.pdf_url = pdfUrl
-      payload.storage_path = storagePath
-      payload.expires_in = SIGNED_URL_EXPIRY_ARTIGIANO_SEC
-    }
-    if (bozza) payload.preventivo_id = bozza.id
-    res.json(payload)
+    const payload = await completaEmissionePdf(user, req.body)
+    trackEvento({ userId: user.id, evento: 'pdf_generato', schermata: 'preventivo-pdf', dati: { versione: payload.versione, replay: payload.replay } })
+    return res.json(payload)
   } catch (err) {
     sendRouteError(res, err)
   }
@@ -146,26 +78,6 @@ router.post('/api/preventivi/bozza', express.json(), async (req, res) => {
     res.json(data)
   } catch (err) {
     sendRouteError(res, err)
-  }
-})
-
-// ── POST /api/salva-pdf ────────────────────────────────────────────
-router.post('/api/salva-pdf', express.json(), async (req, res) => {
-  const user = await verificaUtente(req, res)
-  if (!user) return
-  if (!applicaLimiteSalvaPdf(user.id, '/api/salva-pdf', res)) return
-  try {
-    const { pdf_base64 } = req.body
-    if (!pdf_base64) return res.status(400).json({ error: 'PDF mancante' })
-    const { pdfUrl, storagePath, error } = await salvaPdfSuStorage(user.id, pdf_base64)
-    if (error) return res.status(500).json({ error: error.message })
-    res.json({
-      pdf_url: pdfUrl,
-      storage_path: storagePath,
-      expires_in: SIGNED_URL_EXPIRY_ARTIGIANO_SEC,
-    })
-  } catch (err) {
-    sendError(res, err)
   }
 })
 

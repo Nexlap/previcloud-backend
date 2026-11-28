@@ -35,7 +35,9 @@ async function generaHtmlPreventivo(req, user, options = {}) {
   let numeroPreventivo
   let numeroProvvisorio = false
 
-  if (assegnaNumero) {
+  if (options.numeroPreventivoOverride) {
+    numeroPreventivo = options.numeroPreventivoOverride
+  } else if (assegnaNumero) {
     const { data: nuovoContatore, error: contatoreError } = await supabase.rpc(
       'incrementa_contatore_preventivi',
       { user_id_input: user.id }
@@ -48,9 +50,6 @@ async function generaHtmlPreventivo(req, user, options = {}) {
   }
 
   const html = generaHTML(testo, tmpl, { nome, citta, piva, telefono, logo, colore, notePagamento, firmaNome, numeroPreventivo, clienteDati, nascondiPrezzi: !!nascondi_prezzi })
-  if (versione_padre_id) {
-    await supabase.from('preventivi').update({ is_ultimo: false }).eq('id', versione_padre_id).eq('user_id', user.id)
-  }
   let versione = 1
   if (versione_padre_id) {
     const { data: padre } = await supabase.from('preventivi').select('versione').eq('id', versione_padre_id).eq('user_id', user.id).single()
