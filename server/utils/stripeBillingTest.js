@@ -1,8 +1,14 @@
 const Stripe = require('stripe')
+const crypto = require('node:crypto')
 
-function readBillingTestConfig(env) {
-  if (env.PC_ENVIRONMENT !== 'local-test' || env.PC_ENABLE_LOCAL_SAAS !== 'true') {
-    throw new Error('Stripe Billing test requires local-test SaaS')
+function readBillingTestConfig(env, { allowProduction = false } = {}) {
+  const localTest = env.PC_ENVIRONMENT === 'local-test' && env.PC_ENABLE_LOCAL_SAAS === 'true'
+  const productionTest = allowProduction && env.PC_ENVIRONMENT === 'production' &&
+    env.PC_ENABLE_PRODUCTION_SAAS === 'true' && env.PC_ENABLE_PRODUCTION_BILLING_TEST === 'true' &&
+    env.PC_BILLING_PROVIDER === 'stripe-test' && env.PC_ENABLE_PRODUCTION_STRIPE_BILLING !== 'true'
+  if (!localTest && !productionTest) throw new Error('Stripe Billing test environment is disabled')
+  if (productionTest && (env.STRIPE_BILLING_SECRET_KEY || env.STRIPE_BILLING_WEBHOOK_SECRET)) {
+    throw new Error('Test Billing cannot share Live Billing credentials')
   }
   if (!/^sk_test_[A-Za-z0-9]+$/.test(env.STRIPE_BILLING_TEST_SECRET_KEY || '')) {
     throw new Error('Stripe Billing requires a test secret key')
@@ -10,16 +16,33 @@ function readBillingTestConfig(env) {
   if (!/^whsec_[A-Za-z0-9]+$/.test(env.STRIPE_BILLING_TEST_WEBHOOK_SECRET || '')) {
     throw new Error('Stripe Billing requires a test webhook secret')
   }
-  const base = env.STRIPE_BILLING_BASE_PRICE_ID
-  const ai = env.STRIPE_BILLING_AI_PRICE_ID
-  if (!/^price_[A-Za-z0-9]+$/.test(base || '') || !/^price_[A-Za-z0-9]+$/.test(ai || '') || base === ai) {
-    throw new Error('Stripe Billing requires distinct test price identifiers')
+  const prices = {
+    base_monthly: productionTest ? env.STRIPE_BILLING_TEST_BASE_MONTHLY_PRICE_ID
+      : env.STRIPE_BILLING_TEST_BASE_MONTHLY_PRICE_ID || env.STRIPE_BILLING_BASE_PRICE_ID,
+    ai_monthly: productionTest ? env.STRIPE_BILLING_TEST_PRO_MONTHLY_PRICE_ID
+      : env.STRIPE_BILLING_TEST_PRO_MONTHLY_PRICE_ID || env.STRIPE_BILLING_AI_PRICE_ID,
+    base_annual: env.STRIPE_BILLING_TEST_BASE_ANNUAL_PRICE_ID,
+    ai_annual: env.STRIPE_BILLING_TEST_PRO_ANNUAL_PRICE_ID,
   }
-  return { key: env.STRIPE_BILLING_TEST_SECRET_KEY, webhookSecret: env.STRIPE_BILLING_TEST_WEBHOOK_SECRET, prices: { base, ai } }
+  if (!/^price_[A-Za-z0-9]+$/.test(prices.base_monthly || '') ||
+      !/^price_[A-Za-z0-9]+$/.test(prices.ai_monthly || '') || prices.base_monthly === prices.ai_monthly ||
+      (productionTest && (!/^price_[A-Za-z0-9]+$/.test(prices.base_annual || '') ||
+        !/^price_[A-Za-z0-9]+$/.test(prices.ai_annual || '') || prices.base_annual === prices.ai_annual ||
+        new Set(Object.values(prices)).size !== 4))) {
+    throw new Error('Stripe Billing requires distinct Test Price IDs for each configured period')
+  }
+  return {
+    key: env.STRIPE_BILLING_TEST_SECRET_KEY,
+    webhookSecret: env.STRIPE_BILLING_TEST_WEBHOOK_SECRET,
+    prices: productionTest
+      ? { base: prices.base_monthly, ai: prices.ai_monthly, base_annual: prices.base_annual, ai_annual: prices.ai_annual }
+      : { base: prices.base_monthly, ai: prices.ai_monthly },
+    productionTest,
+  }
 }
 
-function createBillingTestWebhook(env = process.env, storeEvent = null) {
-  const config = readBillingTestConfig(env)
+function createBillingTestWebhook(env = process.env, storeEvent = null, options = {}) {
+  const config = readBillingTestConfig(env, options)
   const stripe = new Stripe(config.key)
   return async (req, res) => {
     let event
@@ -32,7 +55,8 @@ function createBillingTestWebhook(env = process.env, storeEvent = null) {
     if (event.livemode !== false) return res.status(400).json({ error: 'Test events only' })
     if (!storeEvent) return res.status(503).json({ error: 'Billing event storage unavailable' })
     try {
-      const stored = await storeEvent(event)
+      const payloadSha256 = crypto.createHash('sha256').update(req.body).digest()
+      const stored = await storeEvent(event, payloadSha256)
       if (!['stored', 'duplicate'].includes(stored)) {
         return res.status(503).json({ error: 'Billing event storage unavailable' })
       }

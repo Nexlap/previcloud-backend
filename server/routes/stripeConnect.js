@@ -422,14 +422,17 @@ router.post('/api/stripe/connetti-account', express.json(), async (req, res) => 
         card_payments: { requested: true },
         transfers: { requested: true },
       },
-    })
+    }, { idempotencyKey: `pc-connect-account-${user.id}` })
 
-    const { error } = await supabase
+    const { data: savedProfile, error } = await supabase
       .from('profiles')
       .update({ stripe_account_id: account.id })
       .eq('id', user.id)
+      .select('id')
+      .maybeSingle()
 
     if (error) return sendError(res, error)
+    if (!savedProfile) return res.status(503).json({ error: 'Impossibile salvare il collegamento Stripe Connect' })
 
     res.json({ stripe_account_id: account.id })
   } catch (err) {
@@ -488,13 +491,17 @@ router.get('/api/stripe/stato-account', async (req, res) => {
     const account = await stripe.accounts.retrieve(profilo.stripe_account_id)
     const stato = statoOnboardingDaAccountStripe(account)
 
-    await supabase
+    const { error: saveError, data: saved } = await supabase
       .from('profiles')
       .update({
         stripe_charges_enabled: stato.stripe_charges_enabled,
         stripe_onboarding_status: stato.stripe_onboarding_status,
       })
       .eq('id', user.id)
+      .select('id')
+      .maybeSingle()
+
+    if (saveError || !saved) throw saveError || new Error('Stripe Connect profile mapping unavailable')
 
     res.json(stato)
   } catch (err) {
@@ -543,13 +550,17 @@ webhookRouter.post('/api/stripe/webhook', express.raw({ type: 'application/json'
     const account = event.data.object
     const chargesEnabled = account.charges_enabled === true
 
-    await supabase
+    const { error } = await supabase
       .from('profiles')
       .update({
         stripe_charges_enabled: chargesEnabled,
         stripe_onboarding_status: chargesEnabled ? 'verificato' : 'in_attesa',
       })
       .eq('stripe_account_id', account.id)
+    if (error) {
+      console.error('[stripe webhook] Connect account update persistence failed')
+      return res.status(503).json({ error: 'Connect webhook persistence unavailable' })
+    }
   } else if (event.type === 'checkout.session.completed') {
     try {
       const session = event.data.object

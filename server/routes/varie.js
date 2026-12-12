@@ -6,6 +6,7 @@ const { trascriviAudioBase64 } = require('../utils/audioTranscription')
 const { caricaTrascrizioni, salvaPreventivoBozza } = require('../utils/varieData')
 const { calcolaIncassatoTotale } = require('../utils/incassi')
 const { supabase } = require('../config')
+const { blockLocalAiWithoutEntitlement } = require('../utils/localSaasAiGate')
 const { inviaEmailNuovaSegnalazione } = require('../utils/email')
 const {
   applicaLimiteTrascrivi,
@@ -24,6 +25,7 @@ router.post('/api/salva-preventivo', asyncRoute(async (req, res) => {
 router.post('/api/trascrivi', express.json({ limit: '50mb' }), async (req, res) => {
   const user = await verificaUtente(req, res)
   if (!user) return
+  if (await blockLocalAiWithoutEntitlement({ supabase, accountId: user.id, res })) return
   if (!applicaLimiteTrascrivi(user.id, '/api/trascrivi', res)) return
   try {
     const { audio } = req.body

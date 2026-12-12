@@ -1,9 +1,22 @@
 // Only server-side provider responses and the stored customer mapping belong
 // here. Event payload metadata and browser input never determine the account.
-async function verifyBillingSnapshot({ provider, lookupAccount, subscriptionId, prices, expectedCustomer }) {
+function priceCatalog(prices) {
+  return Object.entries(prices || {}).flatMap(([key, value]) => {
+    if (value && typeof value === 'object') return [{ id: value.id, plan: value.plan, period: value.period, cents: value.cents }]
+    const [plan, requestedPeriod] = key.split('_')
+    const normalizedPlan = ['base', 'ai'].includes(plan) ? plan : null
+    const period = requestedPeriod === 'annual' ? 'annual' : 'monthly'
+    return normalizedPlan ? [{ id: value, plan: normalizedPlan, period,
+      cents: normalizedPlan === 'base' ? (period === 'annual' ? 3830 : 399) : (period === 'annual' ? 9590 : 999) }] : []
+  }).filter((entry) => typeof entry.id === 'string')
+}
+
+async function verifyBillingSnapshot({ provider, lookupAccount, subscriptionId, prices, expectedCustomer, mode = 'test', requireInvoicePriceLine = false }) {
+  const expectedLiveMode = mode === 'live'
+  if (!['test', 'live'].includes(mode)) throw new Error('unverified')
   if (!/^sub_[A-Za-z0-9]+$/.test(subscriptionId || '')) throw new Error('unverified')
   const subscription = await provider.retrieveSubscription(subscriptionId)
-  if (!subscription || subscription.id !== subscriptionId || subscription.livemode !== false ||
+  if (!subscription || subscription.id !== subscriptionId || subscription.livemode !== expectedLiveMode ||
       !/^cus_[A-Za-z0-9]+$/.test(subscription.customer || '')) throw new Error('unverified')
   if (expectedCustomer && subscription.customer !== expectedCustomer) throw new Error('unverified')
   const accountId = await lookupAccount(subscription.customer)
@@ -13,32 +26,42 @@ async function verifyBillingSnapshot({ provider, lookupAccount, subscriptionId, 
   const item = items[0]
   const periodStart = item.current_period_start ?? subscription.current_period_start
   const periodEnd = item.current_period_end ?? subscription.current_period_end
-  const plan = item.price?.id === prices.base ? 'base' : item.price?.id === prices.ai ? 'ai' : null
-  if (!plan || item.price.livemode !== false || item.price.currency !== 'eur' ||
-      item.price.unit_amount !== (plan === 'base' ? 399 : 999) ||
-      item.price.recurring?.interval !== 'month' || item.price.recurring?.interval_count !== 1 ||
+  const mappedPrice = priceCatalog(prices).find((candidate) => candidate.id === item.price?.id)
+  const plan = mappedPrice?.plan
+  const expectedInterval = mappedPrice?.period === 'annual' ? 'year' : 'month'
+  if (!mappedPrice || !plan || item.price.livemode !== expectedLiveMode || item.price.currency !== 'eur' ||
+      item.price.unit_amount !== mappedPrice.cents ||
+      item.price.recurring?.interval !== expectedInterval || item.price.recurring?.interval_count !== 1 ||
       item.quantity !== 1 || !Number.isSafeInteger(periodStart) ||
       !Number.isSafeInteger(periodEnd) || periodStart >= periodEnd) {
     throw new Error('unverified')
   }
-  const statuses = { active: 'active', past_due: 'past_due', canceled: 'expired', unpaid: 'expired' }
+  const statuses = { active: 'active', past_due: 'past_due', canceled: 'canceled', unpaid: 'expired' }
   let status = statuses[subscription.status]
   if (!status) throw new Error('unverified')
   if (status === 'active' && subscription.cancel_at_period_end === true) status = 'canceled'
   if (status === 'active' || status === 'canceled') {
     const invoice = await provider.retrieveInvoice(subscription.latest_invoice)
     const invoiceSubscription = invoice?.subscription || invoice?.parent?.subscription_details?.subscription
-    if (!invoice || invoice.livemode !== false || invoice.customer !== subscription.customer ||
+    if (!invoice || invoice.livemode !== expectedLiveMode || invoice.customer !== subscription.customer ||
         invoice.status !== 'paid' || invoice.paid !== true || invoice.paid_out_of_band !== false ||
         invoiceSubscription !== subscriptionId) throw new Error('unverified')
+    if (mode === 'live' || requireInvoicePriceLine) {
+      const invoiceLines = invoice.lines?.data || []
+      const matchingLine = invoiceLines.some((line) => {
+        const linePrice = line.price?.id || line.pricing?.price_details?.price
+        return linePrice === item.price.id && (line.quantity == null || line.quantity === 1)
+      })
+      if (!matchingLine) throw new Error('unverified')
+    }
   }
   return {
-    accountId, customerId: subscription.customer, subscriptionId, plan, status,
+    accountId, customerId: subscription.customer, subscriptionId, plan, period: mappedPrice.period, status,
     periodStart, periodEnd,
   }
 }
 
-async function reconcileBillingSnapshot({ provider, supabase, eventId, leaseToken, subscriptionId, eventCreated, prices }) {
+async function reconcileBillingSnapshot({ provider, supabase, eventId, leaseToken, subscriptionId, eventCreated, prices, mode = 'test', strictTestInvoiceLine = false }) {
   async function rpc(name, params) {
     const { data, error } = await supabase.rpc(name, params)
     if (error) throw new Error('reconciliation_unavailable')
@@ -47,24 +70,37 @@ async function reconcileBillingSnapshot({ provider, supabase, eventId, leaseToke
   if (!/^sub_[A-Za-z0-9]+$/.test(subscriptionId || '')) throw new Error('unverified')
   if (!Number.isSafeInteger(eventCreated) || eventCreated <= 0) throw new Error('unverified')
   const initial = await provider.retrieveSubscription(subscriptionId)
-  if (!initial || initial.id !== subscriptionId || initial.livemode !== false ||
+  const expectedLiveMode = mode === 'live'
+  if (!['test', 'live'].includes(mode) || !initial || initial.id !== subscriptionId || initial.livemode !== expectedLiveMode ||
       !/^cus_[A-Za-z0-9]+$/.test(initial.customer || '')) throw new Error('unverified')
-  const generation = await rpc('billing_test_begin_reconcile', {
-    p_event: eventId, p_token: leaseToken, p_subscription: subscriptionId, p_customer: initial.customer,
-  })
-  if (!Number.isSafeInteger(generation) || generation < 1) throw new Error('reconciliation_unavailable')
+  let generation = null
+  if (mode === 'test') {
+    generation = await rpc('billing_test_begin_reconcile', {
+      p_event: eventId, p_token: leaseToken, p_subscription: subscriptionId, p_customer: initial.customer,
+    })
+    if (!Number.isSafeInteger(generation) || generation < 1) throw new Error('reconciliation_unavailable')
+  }
   const snapshot = await verifyBillingSnapshot({
     provider, subscriptionId, prices, expectedCustomer: initial.customer,
-    lookupAccount: (customer) => rpc('billing_test_account_for_customer', { p_customer: customer }),
+    mode, requireInvoicePriceLine: mode === 'live' || strictTestInvoiceLine,
+    lookupAccount: (customer) => rpc(mode === 'live' ? 'saas_billing_account_for_customer' : 'billing_test_account_for_customer', { p_customer: customer }),
   })
-  const result = await rpc('billing_test_apply_reconcile', {
-    p_event: eventId, p_token: leaseToken, p_subscription: subscriptionId,
-    p_customer: snapshot.customerId, p_generation: generation, p_plan: snapshot.plan,
-    p_status: snapshot.status, p_start: new Date(snapshot.periodStart * 1000).toISOString(),
-    p_end: new Date(snapshot.periodEnd * 1000).toISOString(),
-    p_payment: ['active', 'canceled'].includes(snapshot.status) ? 'paid' : 'unpaid',
-    p_event_created: new Date(eventCreated * 1000).toISOString(),
-  })
+  const result = mode === 'live'
+    ? await rpc('saas_billing_apply_verified_snapshot', {
+      p_event: eventId, p_token: leaseToken, p_subscription: subscriptionId,
+      p_customer: snapshot.customerId, p_plan: snapshot.plan, p_period: snapshot.period,
+      p_status: snapshot.status, p_start: new Date(snapshot.periodStart * 1000).toISOString(),
+      p_end: new Date(snapshot.periodEnd * 1000).toISOString(),
+      p_paid: ['active', 'canceled'].includes(snapshot.status), p_event_created: eventCreated,
+    })
+    : await rpc('billing_test_apply_reconcile', {
+      p_event: eventId, p_token: leaseToken, p_subscription: subscriptionId,
+      p_customer: snapshot.customerId, p_generation: generation, p_plan: snapshot.plan, p_period: snapshot.period,
+      p_status: snapshot.status, p_start: new Date(snapshot.periodStart * 1000).toISOString(),
+      p_end: new Date(snapshot.periodEnd * 1000).toISOString(),
+      p_payment: ['active', 'canceled'].includes(snapshot.status) ? 'paid' : 'unpaid',
+      p_event_created: new Date(eventCreated * 1000).toISOString(),
+    })
   if (!['applied', 'duplicate'].includes(result)) throw new Error(`reconciliation_${result}`)
   return result
 }

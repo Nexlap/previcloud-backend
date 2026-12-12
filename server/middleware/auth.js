@@ -1,6 +1,8 @@
 const { supabase } = require('../config')
+const verifiedUser = Symbol('verifiedUser')
 
 async function verificaUtente(req, res) {
+  if (req[verifiedUser]) return req[verifiedUser]
   const auth = req.headers.authorization
   if (!auth || !auth.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Non autorizzato' })
@@ -12,6 +14,7 @@ async function verificaUtente(req, res) {
     res.status(401).json({ error: 'Token non valido' })
     return null
   }
+  req[verifiedUser] = user
   return user
 }
 

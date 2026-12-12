@@ -13,6 +13,8 @@ const { creaMessaggioClaude } = require('../utils/aiClient')
 const { caricaProfilo } = require('../utils/profiloData')
 const { parseJsonArrayFromAI } = require('../utils/parseJsonArray')
 const { registraPushTokenPerUtente } = require('../utils/pushNotifications')
+const { supabase } = require('../config')
+const { blockLocalAiWithoutEntitlement } = require('../utils/localSaasAiGate')
 
 router.get('/api/profilo', asyncRoute(async (req, res) => {
   const user = await verificaUtente(req, res)
@@ -54,11 +56,12 @@ router.post('/api/registra-push-token', express.json(), async (req, res) => {
   }
 })
 
-// ── POST /api/genera-pdf ───────────────────────────────────────────
+// ── POST /api/elabora-servizi ───────────────────────────────────────
 
 router.post('/api/elabora-servizi', express.json(), async (req, res) => {
   const user = await verificaUtente(req, res)
   if (!user) return
+  if (await blockLocalAiWithoutEntitlement({ supabase, accountId: user.id, res })) return
   if (!applicaLimiteAi(user.id, '/api/elabora-servizi', res)) return
   try {
     const { testo, immagine_base64, mime_type } = req.body

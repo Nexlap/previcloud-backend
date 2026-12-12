@@ -7,6 +7,8 @@ const { sendError } = require('../utils/http')
 const { creaMessaggioClaude } = require('../utils/aiClient')
 const { caricaClienteChat, caricaProfiloChat, caricaProfiloConvertiRecap, caricaServiziChat } = require('../utils/chatData')
 const { buildChatSystemBlocks } = require('../utils/chatSystemPrompt')
+const { supabase } = require('../config')
+const { blockLocalAiWithoutEntitlement } = require('../utils/localSaasAiGate')
 
 const MAX_CHAT_MESSAGES = 50
 const MAX_CHAT_CONTENT_CHARS = 4000
@@ -48,6 +50,7 @@ function validaMessagesChat(messages) {
 router.post('/api/chat', async (req, res) => {
   const user = await verificaUtente(req, res)
   if (!user) return
+  if (await blockLocalAiWithoutEntitlement({ supabase, accountId: user.id, res })) return
   if (!applicaLimiteAi(user.id, '/api/chat', res)) return
 
   const { messages, cliente_id } = req.body
@@ -102,6 +105,7 @@ router.post('/api/chat', async (req, res) => {
 router.post('/api/converti-recap', express.json(), async (req, res) => {
   const user = await verificaUtente(req, res)
   if (!user) return
+  if (await blockLocalAiWithoutEntitlement({ supabase, accountId: user.id, res })) return
   if (!applicaLimiteAi(user.id, '/api/converti-recap', res)) return
   try {
     const { recap } = req.body

@@ -4,6 +4,7 @@ const { supabase } = require('../config')
 const { requireEntitlement } = require('../utils/saasEntitlement')
 const { createBillingCheckout } = require('../utils/stripeBillingCheckout')
 const { createBillingStore } = require('../utils/stripeBillingStore')
+const { getUpcomingPlanChange } = require('../utils/stripeBillingSchedule')
 
 const router = express.Router()
 const legal = {
@@ -35,7 +36,58 @@ function unavailable(res) {
 async function sendEntitlement(res, accountId) {
   const result = await loadEntitlement(accountId)
   if (result.status === 'unknown') return unavailable(res)
-  return res.json({ ...result, legal })
+  const schedule = await loadLocalStripeSchedule(accountId, result.plan)
+  return res.json({ ...result, ...schedule, legal })
+}
+
+async function loadLocalStripeSchedule(accountId, currentPlan) {
+  const notChecked = { scheduledChange: null, scheduledChangeStatus: 'not_checked' }
+  if (process.env.PC_ENVIRONMENT !== 'local-test' || process.env.PC_ENABLE_LOCAL_SAAS !== 'true' ||
+      process.env.PC_BILLING_PROVIDER !== 'stripe-test' ||
+      !/^sk_test_[A-Za-z0-9]+$/.test(process.env.STRIPE_BILLING_TEST_SECRET_KEY || '') ||
+      !['base', 'ai'].includes(currentPlan)) return notChecked
+
+  try {
+    const { data: contracts, error } = await supabase.rpc('saas_billing_contract_for_account', { p_account: accountId })
+    if (error || !Array.isArray(contracts) || contracts.length !== 1 || contracts[0].plan !== currentPlan) {
+      return { scheduledChange: null, scheduledChangeStatus: 'unavailable' }
+    }
+
+    const store = createBillingStore(supabase)
+    const customerId = await store.customerForAccount(accountId)
+    if (!customerId) return { scheduledChange: null, scheduledChangeStatus: 'unavailable' }
+
+    const Stripe = require('stripe')
+    const stripe = new Stripe(process.env.STRIPE_BILLING_TEST_SECRET_KEY, { timeout: 10000, maxNetworkRetries: 0 })
+    const customer = await stripe.customers.retrieve(customerId)
+    const customerOwner = customer.metadata?.previcloud_account_id ?? customer.metadata?.pc_local_account
+    if (customer.deleted || customer.livemode !== false || customerOwner !== accountId) {
+      return { scheduledChange: null, scheduledChangeStatus: 'unavailable' }
+    }
+
+    const subscription = await stripe.subscriptions.retrieve(contracts[0].external_id)
+    if (subscription.livemode !== false || subscription.customer !== customerId || subscription.status !== 'active') {
+      return { scheduledChange: null, scheduledChangeStatus: 'unavailable' }
+    }
+    const prices = {
+      base: process.env.STRIPE_BILLING_BASE_PRICE_ID,
+      ai: process.env.STRIPE_BILLING_AI_PRICE_ID,
+    }
+    if (subscription.items?.data?.length !== 1 || subscription.items.data[0].price?.id !== prices[currentPlan]) {
+      return { scheduledChange: null, scheduledChangeStatus: 'unavailable' }
+    }
+    const scheduleId = typeof subscription.schedule === 'string' ? subscription.schedule : subscription.schedule?.id
+    if (!scheduleId) return { scheduledChange: null, scheduledChangeStatus: 'verified' }
+
+    const schedule = await stripe.subscriptionSchedules.retrieve(scheduleId)
+    if (schedule.livemode === true || schedule.subscription !== subscription.id) {
+      return { scheduledChange: null, scheduledChangeStatus: 'unavailable' }
+    }
+    const scheduledChange = getUpcomingPlanChange({ schedule, subscriptionId: subscription.id, currentPlan, prices })
+    return { scheduledChange, scheduledChangeStatus: 'verified' }
+  } catch {
+    return { scheduledChange: null, scheduledChangeStatus: 'unavailable' }
+  }
 }
 
 router.use('/api/saas', (req, res, next) => {

@@ -5,7 +5,8 @@
   "main": "index.js",
   "scripts": {
     "start": "node server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "billing:worker:production": "node tools/stripe-billing-worker-production.js",
+    "test": "node --test test/accountDeletion.local.test.js test/accountDeletionWorkflow.test.js test/googlePlayBilling.test.js test/localSaasAiGate.test.js test/saasEntitlement.test.js test/stripeBillingCheckout.test.js test/stripeBillingProduction.test.js test/stripeBillingProductionIsolation.test.js test/stripeBillingProvider.test.js test/stripeBillingSchedule.test.js test/stripeBillingTest.test.js test/stripeBillingWorker.test.js test/stripeBillingWorkerPath.test.js"
   },
   "keywords": [],
   "author": "",
