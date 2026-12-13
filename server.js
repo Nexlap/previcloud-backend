@@ -111,6 +111,7 @@ app.get('/health', (req, res) => {
 if (isLocalTestEnvironment() && process.env.PC_ENABLE_LOCAL_SAAS === 'true') {
   const { router: saasRoutes, guard } = require('./server/routes/saas')
   app.use(saasRoutes)
+  app.use(require('./server/routes/saasGrowth').createSaasGrowthRouter())
   if (googlePlayBilling) app.use(googlePlayBilling.router)
   app.post([
     '/api/genera-pdf', '/api/v2/genera-pdf-file', '/api/preventivi/bozza',
@@ -123,6 +124,7 @@ if (isLocalTestEnvironment() && process.env.PC_ENABLE_LOCAL_SAAS === 'true') {
 if (process.env.PC_ENVIRONMENT === 'production' && process.env.PC_ENABLE_PRODUCTION_SAAS === 'true') {
   const { router: saasProductionRoutes, guard } = require('./server/routes/saasProduction').createSaasProductionRouter()
   app.use(saasProductionRoutes)
+  app.use(require('./server/routes/saasGrowth').createSaasGrowthRouter())
   app.post([
     '/api/genera-pdf', '/api/v2/genera-pdf-file', '/api/preventivi/bozza',
     '/api/salva-preventivo', '/api/crea-cliente-da-chat', '/api/upload-logo',

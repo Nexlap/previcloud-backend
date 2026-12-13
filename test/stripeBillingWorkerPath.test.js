@@ -12,7 +12,7 @@ test('worker retrieves event and provider snapshot before applying the lease-pro
     retrieveEvent: async () => ({ id: 'evt_fixture', type: 'invoice.paid', livemode: false, created: 150,
       data: { object: { parent: { subscription_details: { subscription: 'sub_fixture' } } } } }),
     retrieveSubscription: async () => sub,
-    retrieveInvoice: async () => ({ livemode: false, customer: 'cus_fixture', paid: true, paid_out_of_band: false, status: 'paid',
+    retrieveInvoice: async () => ({ id: 'in_fixture', livemode: false, customer: 'cus_fixture', paid: true, paid_out_of_band: false, status: 'paid',
       parent: { subscription_details: { subscription: 'sub_fixture' } } }),
   }
   const db = { rpc: async (name, args) => {

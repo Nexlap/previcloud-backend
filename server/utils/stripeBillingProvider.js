@@ -18,6 +18,8 @@ function createBillingProvider(env = process.env) {
       retrieveEvent: (id) => retrieve('events', id),
       retrieveSubscription: (id) => retrieve('subscriptions', id),
       retrieveInvoice: (id) => retrieve('invoices', id),
+      retrieveCharge: (id) => retrieve('charges', id),
+      retrieveDispute: (id) => retrieve('disputes', id),
     }
   }
   if (env.PC_BILLING_PROVIDER === 'stripe-test') {
@@ -33,6 +35,8 @@ function createBillingProvider(env = process.env) {
       retrieveEvent: (id) => stripe.events.retrieve(id),
       retrieveSubscription: (id) => stripe.subscriptions.retrieve(id, { expand: ['items.data.price'] }),
       retrieveInvoice: (id) => invoiceStripe.invoices.retrieve(id),
+      retrieveCharge: (id) => stripe.charges.retrieve(id, { expand: ['invoice'] }),
+      retrieveDispute: (id) => stripe.disputes.retrieve(id),
     }
   }
   throw new Error('Unsupported Billing provider for local worker')

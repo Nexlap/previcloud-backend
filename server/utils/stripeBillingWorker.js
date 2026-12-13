@@ -58,6 +58,65 @@ async function processOneBillingEvent({ supabase, provider, prices, testEventId,
       return 'ignored'
     }
     const object = event.data?.object
+    if (productionTestIsolation && event.type === 'charge.refunded') {
+      const chargeId = object?.id
+      if (!/^ch_[A-Za-z0-9]+$/.test(chargeId || '') || typeof provider.retrieveCharge !== 'function') throw new Error('unverified')
+      const charge = await provider.retrieveCharge(chargeId)
+      const invoiceId = typeof charge?.invoice === 'string' ? charge.invoice : charge?.invoice?.id
+      const customerId = typeof charge?.customer === 'string' ? charge.customer : charge?.customer?.id
+      if (!charge || charge.id !== chargeId || charge.livemode !== false || charge.refunded !== true ||
+          !Number.isSafeInteger(charge.amount) || charge.amount <= 0 || !Number.isSafeInteger(charge.amount_refunded) ||
+          charge.amount_refunded <= 0 || charge.amount_refunded > charge.amount || !/^cus_[A-Za-z0-9]+$/.test(customerId || '') ||
+          !/^in_[A-Za-z0-9]+$/.test(invoiceId || '')) throw new Error('unverified')
+      const invoice = await provider.retrieveInvoice(invoiceId)
+      const invoiceSubscription = invoice?.subscription || invoice?.parent?.subscription_details?.subscription
+      if (!invoice || invoice.id !== invoiceId || invoice.livemode !== false || invoice.customer !== customerId ||
+          invoice.status !== 'paid' || invoice.paid !== true || invoice.paid_out_of_band !== false ||
+          !/^sub_[A-Za-z0-9]+$/.test(invoiceSubscription || '')) throw new Error('unverified')
+      const refunded = await supabase.rpc('billing_test_record_verified_refund', {
+        p_event: entry.event_id, p_token: entry.lease_token, p_subscription: invoiceSubscription,
+        p_customer: customerId, p_invoice: invoiceId, p_charge: chargeId,
+        p_amount: charge.amount_refunded, p_full: charge.amount_refunded >= charge.amount,
+      })
+      if (refunded.error || !['applied', 'duplicate'].includes(refunded.data)) throw new Error('refund_update_unavailable')
+      return 'applied'
+    }
+    if (productionTestIsolation && event.type.startsWith('charge.dispute.')) {
+      const disputeId = object?.id
+      if (!/^dp_[A-Za-z0-9]+$/.test(disputeId || '') || typeof provider.retrieveDispute !== 'function') throw new Error('unverified')
+      const dispute = await provider.retrieveDispute(disputeId)
+      if (!dispute || dispute.id !== disputeId || dispute.livemode !== false) throw new Error('unverified')
+      let outcome
+      if (event.type === 'charge.dispute.created') outcome = 'open'
+      else if (event.type === 'charge.dispute.closed' && dispute.status === 'won') outcome = 'won'
+      else if (event.type === 'charge.dispute.closed' && dispute.status === 'lost') outcome = 'lost'
+      else throw new Error('unverified')
+      const disputeCharge = typeof dispute.charge === 'string' ? dispute.charge : dispute.charge?.id
+      if (!/^ch_[A-Za-z0-9]+$/.test(disputeCharge || '') || typeof provider.retrieveCharge !== 'function') throw new Error('unverified')
+      const charge = await provider.retrieveCharge(disputeCharge)
+      const invoiceId = typeof charge?.invoice === 'string' ? charge.invoice : charge?.invoice?.id
+      const customerId = typeof charge?.customer === 'string' ? charge.customer : charge?.customer?.id
+      if (!charge || charge.id !== disputeCharge || charge.livemode !== false ||
+          !/^cus_[A-Za-z0-9]+$/.test(customerId || '') || !/^in_[A-Za-z0-9]+$/.test(invoiceId || '')) throw new Error('unverified')
+      const invoice = await provider.retrieveInvoice(invoiceId)
+      const invoiceSubscription = invoice?.subscription || invoice?.parent?.subscription_details?.subscription
+      if (!invoice || invoice.id !== invoiceId || invoice.livemode !== false || invoice.customer !== customerId ||
+          invoice.status !== 'paid' || invoice.paid !== true || invoice.paid_out_of_band !== false ||
+          !/^sub_[A-Za-z0-9]+$/.test(invoiceSubscription || '')) throw new Error('unverified')
+      const recorded = await supabase.rpc('billing_test_record_verified_referral_dispute', {
+        p_event: entry.event_id, p_token: entry.lease_token, p_subscription: invoiceSubscription,
+        p_customer: customerId, p_invoice: invoiceId, p_dispute: disputeId, p_outcome: outcome,
+      })
+      if (!recorded.error && recorded.data === 'unmapped') {
+        const ignored = await supabase.rpc('billing_test_ignore_event', {
+          p_id: entry.event_id, p_token: entry.lease_token, p_reason: 'no_referral_credit_for_disputed_invoice',
+        })
+        if (ignored.error || ignored.data !== true) throw new Error('ignore_event_unavailable')
+        return 'ignored'
+      }
+      if (recorded.error || !['applied', 'duplicate'].includes(recorded.data)) throw new Error('referral_dispute_update_unavailable')
+      return 'applied'
+    }
     let subscriptionId
     if (event.type.startsWith('customer.subscription.')) subscriptionId = object?.id
     else if (event.type.startsWith('invoice.')) subscriptionId = object?.subscription || object?.parent?.subscription_details?.subscription
@@ -69,7 +128,7 @@ async function processOneBillingEvent({ supabase, provider, prices, testEventId,
     const verifiedPrices = mode === 'live' ? await loadProductionPrices(supabase) : prices
     return await reconcileBillingSnapshot({
       provider, supabase, eventId: entry.event_id, leaseToken: entry.lease_token, subscriptionId,
-      eventCreated: event.created, prices: verifiedPrices, mode, strictTestInvoiceLine: productionTestIsolation,
+      eventCreated: event.created, prices: verifiedPrices, mode, strictTestInvoiceLine: productionTestIsolation, productionTestIsolation,
     })
   } catch (error) {
     const message = String(error?.message || '')

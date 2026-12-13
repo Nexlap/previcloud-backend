@@ -6,6 +6,7 @@ const { createProductionBilling, safeOrigin } = require('../utils/stripeBillingP
 const { createProductionTestBilling } = require('../utils/stripeBillingProductionTest')
 const { readBillingTestConfig } = require('../utils/stripeBillingTest')
 const { requireEntitlement } = require('../utils/saasEntitlement')
+const { mountSaasBillingCheckout } = require('./saasBillingCheckout')
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 function enabled(env = process.env) {
@@ -114,26 +115,9 @@ function createSaasProductionRouter({ db = supabase, verifyUser = verificaUtente
     const testConfig = productionTestBillingConfig(env)
     if (!testConfig) return null
     const stripe = new Stripe(testConfig.key, { timeout: 15000, maxNetworkRetries: 1 })
-    return createProductionTestBilling({ stripe, supabase: db, returnOrigin: env.PC_BILLING_RETURN_ORIGIN, prices: testConfig.prices })
+    return createProductionTestBilling({ stripe, supabase: db, returnOrigin: env.PC_BILLING_RETURN_ORIGIN, prices: testConfig.prices, portalConfigurationId: testConfig.portalConfigurationId })
   })()
-  router.post('/api/saas/billing/checkout', async (req, res) => {
-    try {
-      const user = await verifyUser(req, res)
-      if (!user) return
-      const body = req.body || {}
-      const period = body.billingPeriod || 'monthly'
-      if (!billingService || Object.keys(body).some((key) => !['plan', 'operationId', 'billingPeriod'].includes(key)) ||
-          !['base', 'ai'].includes(body.plan) || !['monthly', 'annual'].includes(period) || !uuid.test(body.operationId || '')) {
-        return res.status(billingService ? 400 : 503).json({ code: billingService ? 'INVALID_CHECKOUT' : 'BILLING_UNAVAILABLE' })
-      }
-      return res.json(await billingService.checkout(user.id, body.plan, period, body.operationId))
-    } catch (error) {
-      if (['busy', 'conflict', 'checkout_exists', 'active_contract', 'reconciliation_required', 'price_unconfigured', 'operation_closed'].includes(error.code)) {
-        return res.status(409).json({ code: error.code })
-      }
-      return res.status(503).json({ code: 'BILLING_UNAVAILABLE' })
-    }
-  })
+  mountSaasBillingCheckout(router, { verifyUser, billingService })
   router.post('/api/saas/billing/portal', async (req, res) => {
     try {
       const user = await verifyUser(req, res)

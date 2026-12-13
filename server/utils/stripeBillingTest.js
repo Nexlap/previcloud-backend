@@ -10,6 +10,9 @@ function readBillingTestConfig(env, { allowProduction = false } = {}) {
   if (productionTest && (env.STRIPE_BILLING_SECRET_KEY || env.STRIPE_BILLING_WEBHOOK_SECRET)) {
     throw new Error('Test Billing cannot share Live Billing credentials')
   }
+  if (productionTest && !/^bpc_[A-Za-z0-9]+$/.test(env.STRIPE_BILLING_TEST_PORTAL_CONFIGURATION_ID || '')) {
+    throw new Error('Stripe Test Billing requires a dedicated Portal configuration ID')
+  }
   if (!/^sk_test_[A-Za-z0-9]+$/.test(env.STRIPE_BILLING_TEST_SECRET_KEY || '')) {
     throw new Error('Stripe Billing requires a test secret key')
   }
@@ -38,6 +41,7 @@ function readBillingTestConfig(env, { allowProduction = false } = {}) {
       ? { base: prices.base_monthly, ai: prices.ai_monthly, base_annual: prices.base_annual, ai_annual: prices.ai_annual }
       : { base: prices.base_monthly, ai: prices.ai_monthly },
     productionTest,
+    portalConfigurationId: productionTest ? env.STRIPE_BILLING_TEST_PORTAL_CONFIGURATION_ID : null,
   }
 }
 

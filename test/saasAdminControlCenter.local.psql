@@ -1,0 +1,73 @@
+\set ON_ERROR_STOP on
+BEGIN;
+INSERT INTO auth.users(id,email,email_confirmed_at) VALUES
+ ('00000000-0000-4000-8000-000000000701','w25-admin@example.test',statement_timestamp()),
+ ('00000000-0000-4000-8000-000000000702','w25-user@example.test',statement_timestamp()),
+ ('00000000-0000-4000-8000-000000000703','w25-delete@example.test',statement_timestamp());
+INSERT INTO public.profiles(id,nome_azienda,is_admin) VALUES
+ ('00000000-0000-4000-8000-000000000701','Synthetic Admin',true),
+ ('00000000-0000-4000-8000-000000000702','Synthetic User',false),
+ ('00000000-0000-4000-8000-000000000703','Synthetic Delete',false);
+DO $$
+DECLARE v_json jsonb; v_result text; v_grant uuid; v_operation uuid:='00000000-0000-4000-8000-000000000711';
+BEGIN
+  IF public.saas_admin_dashboard_snapshot('00000000-0000-4000-8000-000000000702') IS NOT NULL THEN
+    RAISE EXCEPTION 'non-admin read dashboard';
+  END IF;
+  IF public.saas_admin_search_users('00000000-0000-4000-8000-000000000702',NULL,1,25) IS NOT NULL THEN
+    RAISE EXCEPTION 'non-admin searched users';
+  END IF;
+  IF public.saas_admin_change_v15('00000000-0000-4000-8000-000000000702','00000000-0000-4000-8000-000000000703',
+       '00000000-0000-4000-8000-000000000712','grant','unauthorized attempt','base','manual',statement_timestamp()+interval '1 day',NULL)<>'forbidden' THEN
+    RAISE EXCEPTION 'non-admin modified a grant';
+  END IF;
+  v_json:=public.saas_admin_dashboard_snapshot('00000000-0000-4000-8000-000000000701');
+  IF v_json->'users'->>'total' IS DISTINCT FROM '3' THEN RAISE EXCEPTION 'admin dashboard user count mismatch'; END IF;
+  v_json:=public.saas_admin_search_users('00000000-0000-4000-8000-000000000701','w25-user@example.test',1,25);
+  IF v_json->>'total' IS DISTINCT FROM '1' OR v_json->'users'->0->>'id' IS DISTINCT FROM '00000000-0000-4000-8000-000000000702' THEN
+    RAISE EXCEPTION 'admin user search mismatch';
+  END IF;
+  v_json:=public.saas_admin_promo_create('00000000-0000-4000-8000-000000000701','W25_TEST','percent',20,
+      ARRAY['base','ai'],ARRAY['monthly','annual'],NULL,10,1,'once',NULL);
+  IF v_json->>'result'<>'created' OR v_json->>'status'<>'disabled' THEN RAISE EXCEPTION 'admin promo was not created inactive'; END IF;
+  IF jsonb_array_length(public.saas_admin_promo_list('00000000-0000-4000-8000-000000000701'))<>1 THEN
+    RAISE EXCEPTION 'admin promo list not connected to persisted data';
+  END IF;
+  v_result:=public.saas_admin_change_v15('00000000-0000-4000-8000-000000000701','00000000-0000-4000-8000-000000000703',
+       v_operation,'grant','W25 synthetic authorization','base','manual',statement_timestamp()+interval '1 day',NULL);
+  IF v_result<>'ok' THEN RAISE EXCEPTION 'admin grant failed: %',v_result; END IF;
+  v_json:=(SELECT to_jsonb(e) FROM public.saas_effective_access('00000000-0000-4000-8000-000000000703') e);
+  IF v_json->>'source'<>'admin_grant' OR v_json->>'plan'<>'base' OR v_json->>'can_write'<>'true' THEN
+    RAISE EXCEPTION 'admin grant entitlement was not projected';
+  END IF;
+  IF public.saas_admin_inspect_v15('00000000-0000-4000-8000-000000000702','00000000-0000-4000-8000-000000000703')->>'result'<>'forbidden' THEN
+    RAISE EXCEPTION 'non-admin inspected an account';
+  END IF;
+  INSERT INTO previcloud_saas.stripe_test_customers(account_id,customer_id)
+    VALUES('00000000-0000-4000-8000-000000000701','cus_w25admin');
+  INSERT INTO previcloud_saas.stripe_test_contracts(subscription_id,account_id,customer_id,plan_code,status,billing_period,
+      period_start,period_end,revision,first_paid_at,last_event_created)
+    VALUES('sub_w25admin','00000000-0000-4000-8000-000000000701','cus_w25admin','base','active','monthly',
+      statement_timestamp()-interval '1 day',statement_timestamp()+interval '29 days',1,statement_timestamp(),statement_timestamp());
+  v_json:=public.saas_admin_begin_test_subscription_action('00000000-0000-4000-8000-000000000701',
+      '00000000-0000-4000-8000-000000000713','sub_w25admin',true,'W25 synthetic Stripe Test cancellation');
+  IF v_json->>'result'<>'ready' OR v_json->>'customer_id'<>'cus_w25admin' THEN RAISE EXCEPTION 'Test subscription action was not bound to expected account'; END IF;
+  IF public.saas_admin_complete_test_subscription_action('00000000-0000-4000-8000-000000000701',
+      '00000000-0000-4000-8000-000000000713',statement_timestamp()+interval '29 days')<>'ok' THEN
+    RAISE EXCEPTION 'Test action audit completion failed';
+  END IF;
+  v_json:=public.saas_admin_list_subscriptions('00000000-0000-4000-8000-000000000701',100);
+  IF v_json->'items'->0->>'cancel_at_period_end'<>'true' THEN RAISE EXCEPTION 'Test cancellation state not visible to admin'; END IF;
+  IF has_table_privilege('service_role','previcloud_saas.grants','SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('authenticated','previcloud_saas.admin_audit','SELECT,INSERT,UPDATE,DELETE')
+      OR has_function_privilege('authenticated','public.saas_admin_search_users(uuid,text,integer,integer)','EXECUTE')
+      OR NOT has_function_privilege('service_role','public.saas_admin_search_users(uuid,text,integer,integer)','EXECUTE') THEN
+    RAISE EXCEPTION 'direct table or RPC ACL isolation failed';
+  END IF;
+  DELETE FROM auth.users WHERE id='00000000-0000-4000-8000-000000000703';
+  IF EXISTS(SELECT 1 FROM previcloud_saas.grants WHERE account_id='00000000-0000-4000-8000-000000000703')
+      OR NOT EXISTS(SELECT 1 FROM previcloud_saas.admin_audit WHERE operation_id=v_operation) THEN
+    RAISE EXCEPTION 'account deletion was blocked or audit was lost';
+  END IF;
+END $$;
+ROLLBACK;
