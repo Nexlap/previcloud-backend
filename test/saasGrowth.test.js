@@ -2,7 +2,9 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const http = require('node:http')
 const express = require('express')
+const cors = require('cors')
 const { createSaasGrowthRouter } = require('../server/routes/saasGrowth')
+const { createCorsOptions } = require('../server/corsPolicy')
 
 const userId = '00000000-0000-4000-8000-000000000001'
 function send(url, { method = 'GET', headers = {}, body } = {}) {
@@ -11,7 +13,7 @@ function send(url, { method = 'GET', headers = {}, body } = {}) {
     const request = http.request({ hostname: target.hostname, port: target.port, path: target.pathname + target.search, method, headers }, (response) => {
       let payload = ''
       response.setEncoding('utf8'); response.on('data', (chunk) => { payload += chunk })
-      response.on('end', () => resolve({ status: response.statusCode, json: () => JSON.parse(payload) }))
+      response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, json: () => payload ? JSON.parse(payload) : {} }))
     })
     request.on('error', reject)
     if (body) request.write(body)
@@ -102,6 +104,50 @@ test('only an authenticated administrator can activate a promotion through the b
     assert.equal(call.args.p_actor, userId)
     assert.equal(call.args.p_status, 'active')
   })
+})
+
+test('production CORS preflight allows the admin PATCH request from previcloud.it', async () => {
+  const app = express()
+  app.use(cors(createCorsOptions(() => false)))
+  const server = http.createServer(app)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const response = await send(`http://127.0.0.1:${server.address().port}/api/saas/admin/promotions/00000000-0000-4000-8000-000000000002/status`, {
+      method: 'OPTIONS', headers: { Origin: 'https://previcloud.it', 'Access-Control-Request-Method': 'PATCH', 'Access-Control-Request-Headers': 'authorization,content-type' },
+    })
+    assert.equal(response.status, 204)
+    assert.equal(response.headers['access-control-allow-origin'], 'https://previcloud.it')
+    assert.match(response.headers['access-control-allow-methods'], /PATCH/)
+    assert.match(response.headers['access-control-allow-headers'], /authorization/i)
+    assert.match(response.headers['access-control-allow-headers'], /content-type/i)
+  } finally { await new Promise((resolve) => server.close(resolve)) }
+})
+
+test('administrator promotion activation, disable and revoke do not require Stripe Billing flags', async () => {
+  const calls = []
+  const db = {
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { is_admin: true }, error: null }) }) }) }),
+    rpc: async (name, args) => { calls.push({ name, args }); return { data: 'ok', error: null } },
+  }
+  const saved = Object.fromEntries(['PC_ENABLE_PRODUCTION_STRIPE_BILLING', 'PC_ENABLE_PRODUCTION_BILLING_TEST', 'PC_ENABLE_BILLING_TEST_WORKER']
+    .map((key) => [key, process.env[key]]))
+  for (const key of Object.keys(saved)) delete process.env[key]
+  try {
+    await requestServer({ db, verifyUser: async () => ({ id: userId }) }, async (base) => {
+      for (const status of ['active', 'disabled', 'revoked']) {
+        const response = await send(`${base}/api/saas/admin/promotions/00000000-0000-4000-8000-000000000002/status`, {
+          method: 'PATCH', headers: { authorization: 'Bearer fixture', 'content-type': 'application/json' }, body: JSON.stringify({ status }),
+        })
+        assert.equal(response.status, 200)
+      }
+    })
+    assert.deepEqual(calls.map(({ name }) => name), ['saas_admin_promo_set_status', 'saas_admin_promo_set_status', 'saas_admin_promo_set_status'])
+    assert.deepEqual(calls.map(({ args }) => args.p_status), ['active', 'disabled', 'revoked'])
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value
+    }
+  }
 })
 
 test('Test subscription cancellation uses only a test Stripe resource and records the action idempotently', async () => {
