@@ -27,13 +27,16 @@ test('Billing rejects live keys and invalid local configuration', () => {
 test('Stripe SDK verifies raw body and refuses live or unpersisted events', async () => {
   const stripe = new Stripe(env.STRIPE_BILLING_TEST_SECRET_KEY)
   const handler = createBillingTestWebhook(env)
-  const payload = JSON.stringify({ id: 'evt_fixture', type: 'invoice.paid', livemode: false })
+  const payload = JSON.stringify({ id: 'evt_fixture', type: 'invoice.paid', livemode: false, api_version: '2026-05-27.dahlia' })
   const signature = stripe.webhooks.generateTestHeaderString({ payload, secret: env.STRIPE_BILLING_TEST_WEBHOOK_SECRET })
   assert.equal(await send(handler, payload, signature), 503)
   assert.equal(await send(handler, payload + ' ', signature), 400)
   const live = JSON.stringify({ id: 'evt_livefixture', type: 'invoice.paid', livemode: true })
   const liveSignature = stripe.webhooks.generateTestHeaderString({ payload: live, secret: env.STRIPE_BILLING_TEST_WEBHOOK_SECRET })
   assert.equal(await send(handler, live, liveSignature), 400)
+  const connect = JSON.stringify({ id: 'evt_connectfixture', type: 'invoice.paid', livemode: false, account: 'acct_testfixture' })
+  const connectSignature = stripe.webhooks.generateTestHeaderString({ payload: connect, secret: env.STRIPE_BILLING_TEST_WEBHOOK_SECRET })
+  assert.equal(await send(handler, connect, connectSignature), 400)
 })
 
 test('verified test event uses storage and remains retryable after storage failure', async () => {

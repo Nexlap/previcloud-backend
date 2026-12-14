@@ -12,8 +12,9 @@ function safeOrigin(value) {
   return origin
 }
 
-function createProductionBilling({ stripe, supabase, returnOrigin }) {
+function createProductionBilling({ stripe, supabase, returnOrigin, portalConfigurationId }) {
   const origin = safeOrigin(returnOrigin)
+  if (!/^bpc_[A-Za-z0-9]+$/.test(portalConfigurationId || '')) throw new Error('Stripe Portal configuration unavailable')
   async function rpc(name, args) {
     const { data, error } = await supabase.rpc(name, args)
     if (error) throw new Error('Production Billing store unavailable')
@@ -113,8 +114,15 @@ function createProductionBilling({ stripe, supabase, returnOrigin }) {
     const customerId = await rpc('saas_billing_customer_for_account', { p_account: accountId })
     if (!customerId) throw new Error('Billing customer unavailable')
     await customerOwnedBy(customerId, accountId)
+    const configuration = await stripe.billingPortal.configurations.retrieve(portalConfigurationId)
+    if (!configuration || configuration.livemode !== true || configuration.active !== true ||
+        configuration.features?.subscription_cancel?.enabled !== true ||
+        configuration.features?.subscription_cancel?.mode !== 'at_period_end') {
+      throw new Error('Stripe Portal must cancel subscriptions at period end')
+    }
     const session = await stripe.billingPortal.sessions.create({
       customer: customerId,
+      configuration: portalConfigurationId,
       return_url: new URL('/dashboard/settings', origin).href,
     })
     let portalUrl

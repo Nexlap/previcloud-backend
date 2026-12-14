@@ -8,6 +8,30 @@ const { verifyBillingSnapshot } = require('../server/utils/stripeBillingReconcil
 const accountId = 'c0a80135-1111-4111-8111-111111111111'
 const operationId = 'c0a80135-2222-4222-8222-222222222222'
 
+test('Stripe Portal is pinned to a verified live configuration with cancellation at period end', async () => {
+  const calls = []
+  const stripe = {
+    customers: { retrieve: async () => ({ id: 'cus_liveOwner', livemode: true,
+      metadata: { previcloud_account_id: accountId, pc_billing_mode: 'live' } }) },
+    billingPortal: {
+      configurations: { retrieve: async (id) => ({ id, livemode: true, active: true,
+        features: { subscription_cancel: { enabled: true, mode: 'at_period_end' } } }) },
+      sessions: { create: async (payload) => { calls.push(payload); return { url: 'https://billing.stripe.com/session' } } },
+    },
+  }
+  const billing = createProductionBilling({ stripe, supabase: { rpc: async () => ({ data: 'cus_liveOwner' }) },
+    returnOrigin: 'https://previcloud.it', portalConfigurationId: 'bpc_liveConfig' })
+  assert.equal((await billing.portal(accountId)).url, 'https://billing.stripe.com/session')
+  assert.equal(calls[0].configuration, 'bpc_liveConfig')
+  const unsafe = { ...stripe, billingPortal: { ...stripe.billingPortal,
+    configurations: { retrieve: async () => ({ livemode: true, active: true,
+      features: { subscription_cancel: { enabled: true, mode: 'immediately' } } }) } } }
+  const unsafeBilling = createProductionBilling({ stripe: unsafe,
+    supabase: { rpc: async () => ({ data: 'cus_liveOwner' }) },
+    returnOrigin: 'https://previcloud.it', portalConfigurationId: 'bpc_liveConfig' })
+  await assert.rejects(unsafeBilling.portal(accountId), /at period end/)
+})
+
 test('production checkout validates and uses the annual catalog RPC and live Stripe mode', async () => {
   const calls = []
   const db = { rpc: async (name, args) => {
@@ -22,7 +46,7 @@ test('production checkout validates and uses the annual catalog RPC and live Str
     customers: { create: async () => ({ id: 'cus_liveOwner', livemode: true, metadata: { previcloud_account_id: accountId, pc_billing_mode: 'live' } }) },
     checkout: { sessions: { create: async () => ({ id: 'cs_liveSession', livemode: true, customer: 'cus_liveOwner', url: 'https://checkout.stripe.com/c/pay/cs_liveSession', expires_at: 1893456000 }) } },
   }
-  const service = createProductionBilling({ stripe, supabase: db, returnOrigin: 'https://previcloud.it' })
+  const service = createProductionBilling({ stripe, supabase: db, returnOrigin: 'https://previcloud.it', portalConfigurationId: 'bpc_liveFixture' })
   const result = await service.checkout(accountId, 'ai', 'annual', operationId)
   assert.equal(result.url, 'https://checkout.stripe.com/c/pay/cs_liveSession')
   assert.deepEqual(calls, ['saas_billing_claim_checkout', 'saas_billing_price_for_plan', 'saas_billing_bind_customer', 'saas_billing_save_checkout'])

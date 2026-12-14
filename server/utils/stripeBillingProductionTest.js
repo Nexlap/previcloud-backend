@@ -215,11 +215,18 @@ function createProductionTestBilling({ stripe, supabase, returnOrigin, prices, p
     const customerId = await rpc('billing_test_customer', { p_account: accountId })
     if (!customerId) throw new Error('Stripe Test customer unavailable')
     await ownedCustomer(customerId, accountId)
-    const configuration = await stripe.billingPortal.configurations.retrieve(portalConfigurationId)
+    const configuration = await stripe.billingPortal.configurations.retrieve(portalConfigurationId, {
+      expand: ['features.subscription_update.products'],
+    })
+    const subscriptionUpdate = configuration?.features?.subscription_update
+    const portalPriceIds = (subscriptionUpdate?.products || []).flatMap((product) => product?.prices || [])
+      .map((price) => typeof price === 'string' ? price : price?.id)
     if (!configuration || configuration.livemode !== false || configuration.active !== true ||
         configuration.features?.subscription_cancel?.enabled !== true ||
-        configuration.features?.subscription_cancel?.mode !== 'at_period_end') {
-      throw new Error('Stripe Test Portal must cancel subscriptions at period end')
+        configuration.features?.subscription_cancel?.mode !== 'at_period_end' ||
+        subscriptionUpdate?.enabled !== true || !subscriptionUpdate.default_allowed_updates?.includes('price') ||
+        Object.values(prices).some((priceId) => !portalPriceIds.includes(priceId))) {
+      throw new Error('Stripe Test Portal must allow all plan prices and cancel subscriptions at period end')
     }
     const session = await stripe.billingPortal.sessions.create({
       customer: customerId, configuration: portalConfigurationId,

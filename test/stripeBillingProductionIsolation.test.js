@@ -17,16 +17,32 @@ const testEnv = {
   STRIPE_BILLING_TEST_BASE_ANNUAL_PRICE_ID: 'price_testBaseYear',
   STRIPE_BILLING_TEST_PRO_ANNUAL_PRICE_ID: 'price_testProYear',
   STRIPE_BILLING_TEST_PORTAL_CONFIGURATION_ID: 'bpc_testFixture',
+  PC_BILLING_TEST_ACCOUNT_IDS: account,
   PC_BILLING_RETURN_ORIGIN: 'https://previcloud.it',
 }
 
 test('production Test configuration requires isolated Test credentials and Price IDs', () => {
   const config = readBillingTestConfig(testEnv, { allowProduction: true })
   assert.equal(config.productionTest, true)
+  assert.deepEqual(config.accountIds, [account])
   assert.equal(config.prices.base_annual, 'price_testBaseYear')
   assert.throws(() => readBillingTestConfig({ ...testEnv, STRIPE_BILLING_SECRET_KEY: 'sk_live_fixture' }, { allowProduction: true }), /cannot share Live/)
   assert.throws(() => readBillingTestConfig({ ...testEnv, STRIPE_BILLING_TEST_PRO_ANNUAL_PRICE_ID: 'price_testBaseYear' }, { allowProduction: true }), /distinct Test Price IDs/)
+  assert.throws(() => readBillingTestConfig({ ...testEnv, PC_BILLING_TEST_ACCOUNT_IDS: '' }, { allowProduction: true }), /explicit UUID account allowlist/)
+  assert.throws(() => readBillingTestConfig({ ...testEnv, PC_BILLING_TEST_ACCOUNT_IDS: 'not-a-uuid' }, { allowProduction: true }), /explicit UUID account allowlist/)
   assert.throws(() => readBillingTestConfig({ ...testEnv, PC_ENABLE_PRODUCTION_SAAS_GATES: 'true' }, { allowProduction: false }), /environment is disabled/)
+  const yearlyAliases = readBillingTestConfig({
+    ...testEnv,
+    STRIPE_BILLING_TEST_BASE_ANNUAL_PRICE_ID: undefined,
+    STRIPE_BILLING_TEST_PRO_ANNUAL_PRICE_ID: undefined,
+    STRIPE_BILLING_TEST_BASE_YEARLY_PRICE_ID: 'price_testBaseYear',
+    STRIPE_BILLING_TEST_PRO_YEARLY_PRICE_ID: 'price_testProYear',
+  }, { allowProduction: true })
+  assert.equal(yearlyAliases.prices.base_annual, 'price_testBaseYear')
+  assert.equal(yearlyAliases.prices.ai_annual, 'price_testProYear')
+  assert.throws(() => readBillingTestConfig({ ...testEnv,
+    STRIPE_BILLING_TEST_BASE_YEARLY_PRICE_ID: 'price_testBaseYearDifferent',
+  }, { allowProduction: true }), /Conflicting annual and yearly/)
 })
 
 test('production Test checkout reads only Test RPCs and rejects a Live Price object', async () => {
@@ -56,6 +72,41 @@ test('production Test checkout reads only Test RPCs and rejects a Live Price obj
     base:'price_testBase', ai:'price_testPro', base_annual:'price_testBaseYear', ai_annual:'price_testProYear',
   } })
   await assert.rejects(livePriceBilling.checkout(account,'base','monthly','00000000-0000-4000-8000-000000000003'),/Price does not match/)
+})
+
+test('Test Portal requires period-end cancellation and all four allowed plan prices', async () => {
+  const allowedPrices = ['price_testBase', 'price_testBaseYear', 'price_testPro', 'price_testProYear']
+  const configuration = {
+    livemode: false, active: true,
+    features: {
+      subscription_cancel: { enabled: true, mode: 'at_period_end' },
+      subscription_update: { enabled: true, default_allowed_updates: ['price'], products: [
+        { product: 'prod_testBase', prices: ['price_testBase', 'price_testBaseYear'] },
+        { product: 'prod_testPro', prices: ['price_testPro', 'price_testProYear'] },
+      ] },
+    },
+  }
+  const stripe = {
+    customers: { retrieve: async () => ({ id: 'cus_testPortal', livemode: false, metadata: { previcloud_account_id: account, pc_billing_mode: 'test' } }) },
+    billingPortal: {
+      configurations: { retrieve: async (_id, options) => {
+        assert.deepEqual(options, { expand: ['features.subscription_update.products'] })
+        return configuration
+      } },
+      sessions: { create: async () => ({ url: 'https://billing.stripe.com/test' }) },
+    },
+  }
+  const supabase = { rpc: async () => ({ data: 'cus_testPortal', error: null }) }
+  const billing = createProductionTestBilling({ stripe, supabase, returnOrigin: 'https://previcloud.it',
+    portalConfigurationId: 'bpc_testFixture', prices: { base: allowedPrices[0], base_annual: allowedPrices[1], ai: allowedPrices[2], ai_annual: allowedPrices[3] } })
+  assert.equal((await billing.portal(account)).url, 'https://billing.stripe.com/test')
+  const incomplete = createProductionTestBilling({ stripe: { ...stripe, billingPortal: {
+    ...stripe.billingPortal,
+    configurations: { retrieve: async () => ({ ...configuration, features: { ...configuration.features,
+      subscription_update: { ...configuration.features.subscription_update, products: [{ product: 'prod_testBase', prices: ['price_testBase'] }] } } }) },
+  } }, supabase, returnOrigin: 'https://previcloud.it', portalConfigurationId: 'bpc_testFixture',
+  prices: { base: allowedPrices[0], base_annual: allowedPrices[1], ai: allowedPrices[2], ai_annual: allowedPrices[3] } })
+  await assert.rejects(incomplete.portal(account), /all plan prices/)
 })
 
 test('Test promo creates one server coupon and attaches exactly one Stripe Checkout discount', async () => {
@@ -135,7 +186,8 @@ test('Test worker processes only the isolated Test inbox and reconciliation RPCs
 test('verified Test payment failure updates promo state only after inbox reconciliation', async () => {
   const calls = []
   const event = { id: 'evt_test_failed', type: 'invoice.payment_failed', livemode: false, created: 1700000100,
-    data: { object: { id: 'in_testfailed', subscription: 'sub_testfailed' } } }
+    api_version: '2026-05-27.dahlia',
+    data: { object: { id: 'in_testfailed', parent: { subscription_details: { subscription: 'sub_testfailed' } } } } }
   const subscription = { id: 'sub_testfailed', livemode: false, customer: 'cus_test1', status: 'past_due', latest_invoice: 'in_testfailed',
     current_period_start: 1699000000, current_period_end: 1701592000,
     items: { data: [{ quantity: 1, price: { id:'price_testBase', livemode:false, currency:'eur', unit_amount:399, recurring:{interval:'month',interval_count:1} } }] } }

@@ -113,7 +113,11 @@ test('production CORS preflight allows the admin PATCH request from previcloud.i
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   try {
     const response = await send(`http://127.0.0.1:${server.address().port}/api/saas/admin/promotions/00000000-0000-4000-8000-000000000002/status`, {
-      method: 'OPTIONS', headers: { Origin: 'https://previcloud.it', 'Access-Control-Request-Method': 'PATCH', 'Access-Control-Request-Headers': 'authorization,content-type' },
+      method: 'OPTIONS', headers: {
+        Origin: 'https://previcloud.it',
+        'Access-Control-Request-Method': 'PATCH',
+        'Access-Control-Request-Headers': 'authorization,content-type',
+      },
     })
     assert.equal(response.status, 204)
     assert.equal(response.headers['access-control-allow-origin'], 'https://previcloud.it')
@@ -123,28 +127,45 @@ test('production CORS preflight allows the admin PATCH request from previcloud.i
   } finally { await new Promise((resolve) => server.close(resolve)) }
 })
 
-test('administrator promotion activation, disable and revoke do not require Stripe Billing flags', async () => {
+test('administrator promotion lifecycle supports create, activate, disable and terminal revoke without Billing flags', async () => {
   const calls = []
   const db = {
     from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { is_admin: true }, error: null }) }) }) }),
-    rpc: async (name, args) => { calls.push({ name, args }); return { data: 'ok', error: null } },
+    rpc: async (name, args) => {
+      calls.push({ name, args })
+      return { data: name === 'saas_admin_promo_create' ? { result: 'created', id: '00000000-0000-4000-8000-000000000002' } : 'ok', error: null }
+    },
   }
-  const saved = Object.fromEntries(['PC_ENABLE_PRODUCTION_STRIPE_BILLING', 'PC_ENABLE_PRODUCTION_BILLING_TEST', 'PC_ENABLE_BILLING_TEST_WORKER']
-    .map((key) => [key, process.env[key]]))
-  for (const key of Object.keys(saved)) delete process.env[key]
+  const previous = {
+    PC_ENVIRONMENT: process.env.PC_ENVIRONMENT,
+    PC_ENABLE_PRODUCTION_SAAS: process.env.PC_ENABLE_PRODUCTION_SAAS,
+    PC_ENABLE_PRODUCTION_STRIPE_BILLING: process.env.PC_ENABLE_PRODUCTION_STRIPE_BILLING,
+    PC_ENABLE_PRODUCTION_BILLING_TEST: process.env.PC_ENABLE_PRODUCTION_BILLING_TEST,
+    PC_ENABLE_BILLING_TEST_WORKER: process.env.PC_ENABLE_BILLING_TEST_WORKER,
+    PC_ENABLE_PRODUCTION_SAAS_GATES: process.env.PC_ENABLE_PRODUCTION_SAAS_GATES,
+  }
+  process.env.PC_ENVIRONMENT = 'production'
+  process.env.PC_ENABLE_PRODUCTION_SAAS = 'true'
+  delete process.env.PC_ENABLE_PRODUCTION_STRIPE_BILLING
+  delete process.env.PC_ENABLE_PRODUCTION_BILLING_TEST
+  delete process.env.PC_ENABLE_BILLING_TEST_WORKER
+  delete process.env.PC_ENABLE_PRODUCTION_SAAS_GATES
   try {
     await requestServer({ db, verifyUser: async () => ({ id: userId }) }, async (base) => {
+      const create = await send(`${base}/api/saas/admin/promotions`, { method: 'POST', headers: { authorization: 'Bearer fixture', 'content-type': 'application/json' },
+        body: JSON.stringify({ code: 'PROMO_FIX', discountKind: 'fixed', discountValue: 500, plans: ['base'], periods: ['annual'], duration: 'once', perUserLimit: 1 }) })
+      assert.equal(create.status, 201)
       for (const status of ['active', 'disabled', 'revoked']) {
         const response = await send(`${base}/api/saas/admin/promotions/00000000-0000-4000-8000-000000000002/status`, {
           method: 'PATCH', headers: { authorization: 'Bearer fixture', 'content-type': 'application/json' }, body: JSON.stringify({ status }),
         })
-        assert.equal(response.status, 200)
+        assert.equal(response.status, 200, `${status} must work with Billing flags disabled`)
       }
     })
-    assert.deepEqual(calls.map(({ name }) => name), ['saas_admin_promo_set_status', 'saas_admin_promo_set_status', 'saas_admin_promo_set_status'])
-    assert.deepEqual(calls.map(({ args }) => args.p_status), ['active', 'disabled', 'revoked'])
+    assert.deepEqual(calls.map((call) => call.name), ['saas_admin_promo_create', 'saas_admin_promo_set_status', 'saas_admin_promo_set_status', 'saas_admin_promo_set_status'])
+    assert.deepEqual(calls.slice(1).map((call) => call.args.p_status), ['active', 'disabled', 'revoked'])
   } finally {
-    for (const [key, value] of Object.entries(saved)) {
+    for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value
     }
   }

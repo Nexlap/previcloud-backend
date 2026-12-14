@@ -143,6 +143,8 @@ const server = app.listen(PORT, HOST, () => {
       retrieveEvent: (id) => stripe.events.retrieve(id),
       retrieveSubscription: (id) => stripe.subscriptions.retrieve(id, { expand: ['items.data.price'] }),
       retrieveInvoice: (id) => stripe.invoices.retrieve(id, { expand: ['lines.data.price'] }),
+      retrieveCharge: (id) => stripe.charges.retrieve(id, { expand: ['invoice'] }),
+      retrieveDispute: (id) => stripe.disputes.retrieve(id),
     }
     const worker = startBillingWorkerLoop({ supabase, provider, prices: productionTestConfig.prices })
     server.on('close', () => { void worker.stop() })

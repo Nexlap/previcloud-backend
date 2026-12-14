@@ -103,3 +103,60 @@ test('with production Billing flags disabled the SaaS router starts and Checkout
     assert.equal(checkoutCalls, 0)
   } finally { await new Promise((resolve) => server.close(resolve)) }
 })
+
+test('production Stripe Billing Test Checkout and Portal are restricted to the configured QA account', async () => {
+  let currentAccount = accountId
+  const calls = []
+  const billing = {
+    acceptsPromotions: true, acceptsReferralCredits: true,
+    checkout: async (...args) => { calls.push(['checkout', ...args]); return { url: 'https://checkout.stripe.com/test' } },
+    portal: async (...args) => { calls.push(['portal', ...args]); return { url: 'https://billing.stripe.com/test' } },
+  }
+  const env = {
+    PC_ENVIRONMENT: 'production', PC_ENABLE_PRODUCTION_SAAS: 'true',
+    PC_ENABLE_PRODUCTION_BILLING_TEST: 'true', PC_BILLING_PROVIDER: 'stripe-test',
+    PC_BILLING_RETURN_ORIGIN: 'https://previcloud.it', PC_BILLING_TEST_ACCOUNT_IDS: accountId,
+    STRIPE_BILLING_TEST_SECRET_KEY: 'sk_test_fixture', STRIPE_BILLING_TEST_WEBHOOK_SECRET: 'whsec_fixture',
+    STRIPE_BILLING_TEST_BASE_MONTHLY_PRICE_ID: 'price_testBase',
+    STRIPE_BILLING_TEST_PRO_MONTHLY_PRICE_ID: 'price_testPro',
+    STRIPE_BILLING_TEST_BASE_ANNUAL_PRICE_ID: 'price_testBaseYear',
+    STRIPE_BILLING_TEST_PRO_ANNUAL_PRICE_ID: 'price_testProYear',
+    STRIPE_BILLING_TEST_PORTAL_CONFIGURATION_ID: 'bpc_testFixture',
+  }
+  const accessData = { profile_exists: true, status: 'inactive', plan: null, source: 'none',
+    can_write: false, can_ai: false, conflicting_contracts: false, trial_ends_at: null, access_ends_at: null }
+  const db = { rpc(name) {
+    const data = name === 'saas_effective_access' ? accessData : null
+    const result = { data, error: null, single: () => Promise.resolve({ data, error: null }),
+      then: (resolve, reject) => Promise.resolve({ data, error: null }).then(resolve, reject) }
+    return result
+  } }
+  const app = express(); app.use(express.json())
+  app.use(createSaasProductionRouter({ db,
+    verifyUser: async () => ({ id: currentAccount }), billing, env }).router)
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const base = `http://127.0.0.1:${server.address().port}`
+  try {
+    currentAccount = 'e0a80135-1111-4111-8111-111111111111'
+    const deniedCheckout = await post(base, { plan: 'base', operationId })
+    assert.equal(deniedCheckout.status, 403)
+    assert.deepEqual(deniedCheckout.json, { code: 'BILLING_TEST_ACCOUNT_NOT_ALLOWED' })
+    const deniedPortalResponse = await fetch(`${base}/api/saas/billing/portal`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    })
+    assert.equal(deniedPortalResponse.status, 403)
+    const deniedEntitlementResponse = await fetch(`${base}/api/saas/entitlement`)
+    assert.equal((await deniedEntitlementResponse.json()).billingTestAllowed, false)
+    currentAccount = accountId
+    const allowedEntitlementResponse = await fetch(`${base}/api/saas/entitlement`)
+    assert.equal((await allowedEntitlementResponse.json()).billingTestAllowed, true)
+    const allowedCheckout = await post(base, { plan: 'base', operationId })
+    assert.equal(allowedCheckout.status, 200)
+    const allowedPortalResponse = await fetch(`${base}/api/saas/billing/portal`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    })
+    assert.equal(allowedPortalResponse.status, 200)
+    assert.deepEqual(calls.map(([kind]) => kind), ['checkout', 'portal'])
+  } finally { await new Promise((resolve) => server.close(resolve)) }
+})

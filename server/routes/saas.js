@@ -108,15 +108,18 @@ router.post('/api/saas/trial', async (req, res) => {
   try {
     const user = await verificaUtente(req, res)
     if (!user) return
-    const { termsVersion, privacyVersion, acceptTerms, acceptPrivacy } = req.body || {}
+    const { termsVersion, privacyVersion, professionalUseVersion, acceptTerms, acceptPrivacy, acceptProfessionalUse } = req.body || {}
     if (termsVersion !== legal.terms.version || privacyVersion !== legal.privacy.version ||
-        acceptTerms !== true || acceptPrivacy !== true) {
+        professionalUseVersion !== legal.professionalUse.version || acceptTerms !== true || acceptPrivacy !== true ||
+        acceptProfessionalUse !== true) {
       return res.status(400).json({ code: 'LEGAL_ACCEPTANCE_REQUIRED' })
     }
-    const { data, error } = await supabase.rpc('saas_accept_and_start_trial', {
+    const { data, error } = await supabase.rpc('saas_accept_b2b_and_start_trial', {
       p_account_id: user.id, p_terms: termsVersion, p_privacy: privacyVersion,
+      p_professional_version: professionalUseVersion,
     })
     if (data === 'unverified') return res.status(403).json({ code: 'ACCOUNT_NOT_VERIFIED' })
+    if (data === 'professional_declaration_version_mismatch') return res.status(409).json({ code: 'PROFESSIONAL_DECLARATION_VERSION_CHANGED' })
     if (error || data !== 'ok') return unavailable(res)
     return await sendEntitlement(res, user.id)
   } catch {
