@@ -12,6 +12,9 @@ $expected=@{
   '20261216001600_ai_usage_controls_precheck.sql'='f078761cdaa54a23c6dfb4021e0559e1dd0cc0afe78e7a5ee42cea0fe642bf7f'
   '20261216001600_ai_usage_controls_postcheck.sql'='48e1be6d31a0e0b8a2d71d414d6c57793d5228bf00ec81a787fedbf9be96aa90'
 }
+$parserModule=Join-Path $PSScriptRoot 'PreviCloudAiPrecheckParser-W31.psm1'
+if(-not (Test-Path -LiteralPath $parserModule)){throw 'Precheck parser module is missing; no production SQL sent.'}
+Import-Module -Name $parserModule -Force
 foreach($path in @($migration,$precheck,$postcheck)){
   $name=[IO.Path]::GetFileName($path)
   if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected[$name]){throw "Hash mismatch for $name; no production SQL sent."}
@@ -50,17 +53,17 @@ try{
   $identity=@(& $psql -X -w -q -v ON_ERROR_STOP=1 -A -t -F '|' -h $hostName -p $port -U $user -d $database -c $identitySql 2>$null)
   if($LASTEXITCODE -ne 0 -or @($identity | Where-Object {$_ -match '^postgres\|postgres\|on\|17\.'}).Count -ne 1){throw 'NO-GO: Supabase target identity/version/read-only probe failed; no migration sent.'}
   Write-Output 'Production target identity: PASS (project, postgres database/user, PG17; probe read-only).'
-  $pre=@(& $psql -X -w -q -v ON_ERROR_STOP=1 -A -t -h $hostName -p $port -U $user -d $database -f $precheck 2>$null)
+  $pre=@(& $psql -X -w -q -v ON_ERROR_STOP=1 -A -t -F '|' -h $hostName -p $port -U $user -d $database -f $precheck 2>$null)
   if($LASTEXITCODE -ne 0){throw 'NO-GO: migration 016 precheck SQL failed; no migration sent.'}
-  $preValues=@($pre | ForEach-Object {$_.ToString().Trim()} | Where-Object {$_ -match '^(t|f)$'})
+  $preValues=@(ConvertFrom-PreviCloudBooleanRow -Output $pre -ExpectedCount 9)
   if($preValues.Count -ne 9 -or @($preValues | Where-Object {$_ -ne 't'}).Count -ne 0){throw "NO-GO: migration 016 precheck diverged ($($preValues.Count)/9); no migration sent."}
   Write-Output 'Production precheck: PASS 9/9.'
   Write-Output 'Applying only migration 016 once; ON_ERROR_STOP and SQL transaction enabled. No automatic retry.'
   & $psql -X -w -q -v ON_ERROR_STOP=1 -h $hostName -p $port -U $user -d $database -f $migration 2>$null | Out-Null
   if($LASTEXITCODE -ne 0){throw 'Migration 016 returned an error. Halt; inspect production read-only before any retry.'}
-  $post=@(& $psql -X -w -q -v ON_ERROR_STOP=1 -A -t -h $hostName -p $port -U $user -d $database -f $postcheck 2>$null)
+  $post=@(& $psql -X -w -q -v ON_ERROR_STOP=1 -A -t -F '|' -h $hostName -p $port -U $user -d $database -f $postcheck 2>$null)
   if($LASTEXITCODE -ne 0){throw 'Migration 016 may be committed, but postcheck SQL failed. Halt; do not retry.'}
-  $postValues=@($post | ForEach-Object {$_.ToString().Trim()} | Where-Object {$_ -match '^(t|f)$'})
+  $postValues=@(ConvertFrom-PreviCloudBooleanRow -Output $post -ExpectedCount 9)
   if($postValues.Count -ne 9 -or @($postValues | Where-Object {$_ -ne 't'}).Count -ne 0){throw "Migration 016 may be committed, postcheck diverged ($($postValues.Count)/9). Halt; do not retry."}
   Write-Output 'Migration 016 applied; production postcheck: PASS 9/9.'
   $activationSql=@'
