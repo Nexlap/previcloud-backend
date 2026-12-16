@@ -15,6 +15,7 @@ const { parseJsonArrayFromAI } = require('../utils/parseJsonArray')
 const { registraPushTokenPerUtente } = require('../utils/pushNotifications')
 const { supabase } = require('../config')
 const { blockLocalAiWithoutEntitlement } = require('../utils/localSaasAiGate')
+const { beginAiRequest, finishAiRequest, estimateTokens, estimateTextCost, requestFailureCode } = require('../utils/aiUsageMeter')
 
 router.get('/api/profilo', asyncRoute(async (req, res) => {
   const user = await verificaUtente(req, res)
@@ -63,9 +64,16 @@ router.post('/api/elabora-servizi', express.json(), async (req, res) => {
   if (!user) return
   if (await blockLocalAiWithoutEntitlement({ supabase, accountId: user.id, res })) return
   if (!applicaLimiteAi(user.id, '/api/elabora-servizi', res)) return
+  let reservation
   try {
-    const { testo, immagine_base64, mime_type } = req.body
+    const { testo, immagine_base64, mime_type } = req.body || {}
     if (!testo && !immagine_base64) return res.status(400).json({ error: 'Testo o immagine mancante' })
+    if (testo !== undefined && (typeof testo !== 'string' || testo.length > 60000)) return res.status(400).json({ code: 'AI_INPUT_INVALID', error: 'Il listino è troppo lungo.' })
+    if (immagine_base64 && (typeof immagine_base64 !== 'string' || immagine_base64.length > 11_200_000 ||
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(immagine_base64) ||
+      !['image/jpeg','image/png','image/webp','image/gif'].includes(mime_type))) {
+      return res.status(400).json({ code: 'AI_IMAGE_INVALID', error: 'Formato immagine non valido o file troppo grande.' })
+    }
 
     const prompt = `Analizza questo listino prezzi e restituisci un array JSON di servizi strutturati.
 
@@ -100,10 +108,17 @@ generico o ambiguo per generarne una sensata.`
         ]
       : `${prompt}\n\nListino:\n${testo}`
 
+    reservation = await beginAiRequest({ accountId: user.id, requestId: req.get('Idempotency-Key'), feature: 'service_import',
+      provider: 'anthropic', model: 'claude-sonnet-4-6', inputTokens: immagine_base64 ? 20000 : estimateTokens(content), outputTokens: 4096 })
+    if (!reservation.allowed) return res.status(reservation.status).json(reservation.body)
+
     const { response, latenzaMs } = await creaMessaggioClaude({
       max_tokens: 4096,
       messages: [{ role: 'user', content }]
     })
+
+    if (reservation.enabled) await finishAiRequest(reservation, { state: 'succeeded', inputTokens: response.usage.input_tokens,
+      outputTokens: response.usage.output_tokens, actualCostUsdMicros: estimateTextCost('anthropic', 'claude-sonnet-4-6', response.usage.input_tokens, response.usage.output_tokens) })
     
     trackAI({
       userId: user.id,
@@ -116,6 +131,9 @@ generico o ambiguo per generarne una sensata.`
     const servizi = parseJsonArrayFromAI(response.content[0].text)
     res.json({ servizi })
   } catch (err) {
+    if (reservation?.enabled && reservation.allowed) {
+      try { await finishAiRequest(reservation, { state: 'failed', errorCode: requestFailureCode(err) }) } catch { /* leave reservation for accounting */ }
+    }
     sendError(res, err)
   }
 })

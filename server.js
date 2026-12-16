@@ -22,6 +22,9 @@ const app = express()
 app.set('trust proxy', 1)
 app.use(cors(createCorsOptions(isLocalTestEnvironment)))
 app.use(stripeConnectRoutes.webhookRouter)
+app.use(['/api/chat', '/api/converti-recap'], express.json({ limit: '384kb' }))
+app.use('/api/elabora-servizi', express.json({ limit: '9mb' }))
+app.use('/api/trascrivi', express.json({ limit: '12mb' }))
 if (isLocalTestEnvironment() && process.env.PC_ENABLE_LOCAL_SAAS === 'true' &&
     process.env.PC_ENABLE_BILLING_TEST_WEBHOOK === 'true') {
   const { createBillingTestWebhook } = require('./server/utils/stripeBillingTest')
@@ -88,6 +91,7 @@ if (isLocalTestEnvironment() && process.env.PC_ENABLE_LOCAL_SAAS === 'true') {
   const { router: saasRoutes, guard } = require('./server/routes/saas')
   app.use(saasRoutes)
   app.use(require('./server/routes/saasGrowth').createSaasGrowthRouter())
+  app.use(require('./server/routes/aiUsage').createAiUsageRouter())
   if (googlePlayBilling) app.use(googlePlayBilling.router)
   app.post([
     '/api/genera-pdf', '/api/v2/genera-pdf-file', '/api/preventivi/bozza',
@@ -101,6 +105,7 @@ if (process.env.PC_ENVIRONMENT === 'production' && process.env.PC_ENABLE_PRODUCT
   const { router: saasProductionRoutes, guard } = require('./server/routes/saasProduction').createSaasProductionRouter()
   app.use(saasProductionRoutes)
   app.use(require('./server/routes/saasGrowth').createSaasGrowthRouter())
+  app.use(require('./server/routes/aiUsage').createAiUsageRouter())
   app.post([
     '/api/genera-pdf', '/api/v2/genera-pdf-file', '/api/preventivi/bozza',
     '/api/salva-preventivo', '/api/crea-cliente-da-chat', '/api/upload-logo',

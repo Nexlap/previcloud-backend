@@ -116,7 +116,7 @@ test('production CORS preflight allows the admin PATCH request from previcloud.i
       method: 'OPTIONS', headers: {
         Origin: 'https://previcloud.it',
         'Access-Control-Request-Method': 'PATCH',
-        'Access-Control-Request-Headers': 'authorization,content-type',
+        'Access-Control-Request-Headers': 'authorization,content-type,idempotency-key',
       },
     })
     assert.equal(response.status, 204)
@@ -124,6 +124,7 @@ test('production CORS preflight allows the admin PATCH request from previcloud.i
     assert.match(response.headers['access-control-allow-methods'], /PATCH/)
     assert.match(response.headers['access-control-allow-headers'], /authorization/i)
     assert.match(response.headers['access-control-allow-headers'], /content-type/i)
+    assert.match(response.headers['access-control-allow-headers'], /idempotency-key/i)
   } finally { await new Promise((resolve) => server.close(resolve)) }
 })
 

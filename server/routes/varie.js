@@ -3,6 +3,7 @@ const router = express.Router()
 const verificaUtente = require('../middleware/auth')
 const { asyncRoute, sendError } = require('../utils/http')
 const { trascriviAudioBase64 } = require('../utils/audioTranscription')
+const { transcriptionModel } = require('../utils/aiModelRouting')
 const { caricaTrascrizioni, salvaPreventivoBozza } = require('../utils/varieData')
 const { calcolaIncassatoTotale } = require('../utils/incassi')
 const { supabase } = require('../config')
@@ -12,6 +13,7 @@ const {
   applicaLimiteTrascrivi,
   applicaLimiteSegnalazione,
 } = require('../middleware/varieRateLimit')
+const { beginAiRequest, finishAiRequest, estimateAudioCost, requestFailureCode } = require('../utils/aiUsageMeter')
 
 router.post('/api/salva-preventivo', asyncRoute(async (req, res) => {
   const user = await verificaUtente(req, res)
@@ -27,12 +29,24 @@ router.post('/api/trascrivi', express.json({ limit: '50mb' }), async (req, res) 
   if (!user) return
   if (await blockLocalAiWithoutEntitlement({ supabase, accountId: user.id, res })) return
   if (!applicaLimiteTrascrivi(user.id, '/api/trascrivi', res)) return
+  let reservation
   try {
     const { audio } = req.body
     if (!audio) return res.status(400).json({ error: 'Audio mancante' })
-    const trascrizione = await trascriviAudioBase64(audio)
-    res.json({ trascrizione })
+    const { decodificaAudio } = require('../utils/audioTranscription')
+    const { durationSeconds } = decodificaAudio(audio)
+    const model = transcriptionModel()
+    reservation = await beginAiRequest({ accountId: user.id, requestId: req.get('Idempotency-Key'), feature: 'voice_transcription',
+      provider: 'openai', model, inputTokens: 0, audioSeconds: durationSeconds })
+    if (!reservation.allowed) return res.status(reservation.status).json(reservation.body)
+    const result = await trascriviAudioBase64(audio, model)
+    if (reservation.enabled) await finishAiRequest(reservation, { state: 'succeeded', inputTokens: null,
+      audioSeconds: result.durationSeconds, actualCostUsdMicros: estimateAudioCost('openai', model, result.durationSeconds) })
+    res.json({ trascrizione: result.text })
   } catch (err) {
+    if (reservation?.enabled && reservation.allowed) {
+      try { await finishAiRequest(reservation, { state: 'failed', errorCode: requestFailureCode(err) }) } catch { /* leave reservation for accounting */ }
+    }
     console.error('Errore trascrizione:', err)
     sendError(res, err)
   }

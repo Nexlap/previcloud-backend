@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "migration": "20261216001600_ai_usage_controls.sql",
+  "targetProjectRef": "xzvvsdnuurzsocsmrghi",
+  "productionStatus": "candidate_not_applied",
+  "validatedAt": "2026-12-16",
+  "localValidation": {
+    "server": "PostgreSQL 17.12",
+    "precheck": "9/9 PASS",
+    "migration": "PASS",
+    "behavioralFixture": "PASS",
+    "postcheck": "9/9 PASS",
+    "concurrentQuotaReservation": "PASS",
+    "concurrentIdempotency": "PASS",
+    "legacyCapabilityAndSeparateMetering": "PASS",
+    "rollback": "PASS; ledger and audit retained"
+  },
+  "files": {
+    "migration": { "path": "20261216001600_ai_usage_controls.sql", "sha256": "F4B0E343A1BA005AFF149D0353E32D1F671058A1B5FF59C49F2C66334A63568C" },
+    "precheck": { "path": "20261216001600_ai_usage_controls_precheck.sql", "sha256": "F078761CDAA54A23C6DFB4021E0559E1DD0CC0AFE78E7A5EE42CEA0FE642BF7F" },
+    "postcheck": { "path": "20261216001600_ai_usage_controls_postcheck.sql", "sha256": "48E1BE6D31A0E0B8A2D71D414D6C57793D5228BF00EC81A787FEDBF9BE96AA90" },
+    "rollback": { "path": "20261216001600_ai_usage_controls_rollback.sql", "sha256": "2BA83853651DAE3FFECC3BC48FBCEA4B123701D9AF1DE842AEBB23B933DE6F69" }
+  },
+  "policySeed": {
+    "base": "AI disabled",
+    "pro": "150 requests/month, 7200 seconds/month, 2000000 USD micros/month",
+    "trial": "25 requests, 900 seconds, 500000 USD micros total and monthly",
+    "legacy": "existing AI capability preserved, uncapped policy tracked separately",
+    "enforcementBeforeActivation": false,
+    "hardDisable": false
+  }
+}
